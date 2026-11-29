@@ -34,6 +34,16 @@ public final class ApplyPatchExecutor implements ToolExecutor {
     @Override
     public AgentToolResult execute(ToolExecutionContext ctx) {
         String patch = ctx.freeformInput() == null ? "" : ctx.freeformInput();
+        if (patch.trim().startsWith("{")) {
+            try {
+                org.json.JSONObject args = new org.json.JSONObject(patch);
+                if (args.length() == 1 && args.opt("input") instanceof String input) {
+                    patch = input;
+                }
+            } catch (org.json.JSONException ignored) {
+                // Let the patch parser report invalid input.
+            }
+        }
         if (patch.trim().isEmpty()) {
             return AgentToolResult.error(
                     "Error: the patch document is empty. Send the patch text as the tool input "

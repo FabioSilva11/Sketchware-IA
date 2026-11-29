@@ -40,7 +40,7 @@ public final class LayoutGeneratorModelSelector {
 
     /**
      * Selects a random configured provider and model for layout generation.
-     * Falls back to Groq/llama-3.1-8b-instant if no providers are configured.
+     * Uses the current selection if no suitable model is available.
      *
      * @param context Android context for accessing SharedPreferences
      * @return Selected provider and model, never null
@@ -59,7 +59,7 @@ public final class LayoutGeneratorModelSelector {
 
         if (suitableOptions.isEmpty()) {
             Log.w(TAG, "No suitable models found for layout generation, using fallback");
-            return getFallbackModel();
+            return getCurrentChatModel(context);
         }
 
         // Randomly select one
@@ -81,8 +81,8 @@ public final class LayoutGeneratorModelSelector {
         SharedPreferences prefs = VoidPortSettings.prefs(context);
         VoidPortSettings.ensureValidCurrentSelection(prefs);
 
-        String providerId = prefs.getString(VoidPortSettings.PREF_CURRENT_PROVIDER, "groq");
-        String modelName = prefs.getString(VoidPortSettings.PREF_CURRENT_MODEL, "llama-3.1-8b-instant");
+        String providerId = prefs.getString(VoidPortSettings.PREF_CURRENT_PROVIDER, "gemini");
+        String modelName = prefs.getString(VoidPortSettings.PREF_CURRENT_MODEL, "");
 
         // Find the provider label
         String providerLabel = providerId;
@@ -128,13 +128,6 @@ public final class LayoutGeneratorModelSelector {
         // Prefer providers known to work well with XML generation
         // OpenAI, Anthropic, Gemini, DeepSeek, Groq, OpenRouter, Ollama are all good
         return true;
-    }
-
-    /**
-     * Fallback model when no configured providers are available.
-     */
-    private static SelectedModel getFallbackModel() {
-        return new SelectedModel("groq", "Groq", "llama-3.1-8b-instant");
     }
 
 }

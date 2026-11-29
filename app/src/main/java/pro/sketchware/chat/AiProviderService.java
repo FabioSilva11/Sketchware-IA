@@ -604,7 +604,7 @@ public class AiProviderService {
                     if (providerConfig.family == ProviderFamily.GEMINI && !geminiModelFallbackUsed) {
                         String replacement = suggestedGeminiReplacement(
                                 response.code(), responseBody, currentModel);
-                        if (!replacement.isEmpty()) {
+                        if (!replacement.isEmpty() && VoidPortSettings.getProviderModels(settingsRepository.preferences(), "gemini").contains(replacement)) {
                             geminiModelFallbackUsed = true;
                             persistGeminiModelReplacement(currentProvider, currentModel, replacement);
                             currentModel = replacement;
@@ -793,7 +793,7 @@ public class AiProviderService {
                         if (allowModelFallback) {
                             String replacement = suggestedGeminiReplacement(
                                     statusCode, errorBody, modelName);
-                            if (!replacement.isEmpty()) {
+                            if (!replacement.isEmpty() && VoidPortSettings.getProviderModels(settingsRepository.preferences(), "gemini").contains(replacement)) {
                                 persistGeminiModelReplacement(providerId, modelName, replacement);
                                 android.util.Log.i(TAG, "Gemini model retired; retrying with " + replacement);
                                 sendGeminiStreamingRequest(providerConfig, replacement,
@@ -2014,10 +2014,9 @@ public class AiProviderService {
                     ToolCallAccumulator accumulator = new ToolCallAccumulator(index);
                     state.toolCalls.put(index, accumulator);
                     accumulator.appendName(functionCall.optString("name", ""));
-                    accumulator.mergeArgumentsSnapshot(functionCall.optJSONObject("args") == null
-                            ? "{}"
-                            : functionCall.optJSONObject("args").toString());
-                    accumulator.appendId(functionCall.optString("id", ""));
+                    JSONObject args = functionCall.optJSONObject("args");
+                    accumulator.mergeArgumentsSnapshot(args == null ? "{}" : args.toString());
+                    accumulator.appendId(GeminiToolTurn.capture(part));
                 }
             }
         }
@@ -2226,16 +2225,6 @@ public class AiProviderService {
 
     private void persistGeminiModelReplacement(String providerId, String oldModel,
                                                String replacement) {
-        SharedPreferences prefs = settingsRepository.preferences();
-        List<String> models = new ArrayList<>(
-                VoidPortSettings.getProviderModels(prefs, providerId));
-        int oldIndex = models.indexOf(oldModel);
-        models.remove(oldModel);
-        if (!models.contains(replacement)) {
-            if (oldIndex >= 0 && oldIndex <= models.size()) models.add(oldIndex, replacement);
-            else models.add(replacement);
-        }
-        VoidPortSettings.setProviderModels(prefs, providerId, models);
         settingsRepository.select(providerId, replacement);
     }
 
@@ -2660,7 +2649,12 @@ public class AiProviderService {
                 JSONObject declaration = new JSONObject();
                 declaration.put("name", function.optString("name", ""));
                 declaration.put("description", function.optString("description", ""));
-                declaration.put("parameters", convertJsonSchemaToGemini(function.optJSONObject("parameters")));
+                if ("apply_patch".equals(function.optString("name"))) {
+                    declaration.put("description", "Edit workspace files by passing the complete patch document in input.");
+                    declaration.put("parameters", GeminiToolTurn.patchParameters());
+                } else {
+                    declaration.put("parameters", convertJsonSchemaToGemini(function.optJSONObject("parameters")));
+                }
                 functionDeclarations.put(declaration);
             } catch (Exception ignored) {
             }

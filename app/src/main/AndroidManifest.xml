@@ -351,15 +351,12 @@
 
         <activity android:name="pro.sketchware.activities.settings.SettingsActivity" />
         <activity android:name="pro.sketchware.chat.provider.IaSettingsActivity" />
-        <activity
-            android:name="pro.sketchware.chat.provider.ProviderDetailActivity"
-            android:windowSoftInputMode="adjustResize" />
+
         <activity android:name="pro.sketchware.chat.skills.SkillsActivity" />
         <service
             android:name="pro.sketchware.chat.ChatRunForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
-        <activity android:name="pro.sketchware.activities.settings.GithubSettingsActivity" />
 
         <activity android:name="pro.sketchware.activities.resourceseditor.ResourcesEditorActivity" />
 

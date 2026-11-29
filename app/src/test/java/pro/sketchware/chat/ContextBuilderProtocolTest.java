@@ -17,6 +17,30 @@ import java.util.List;
 public class ContextBuilderProtocolTest {
 
     @Test
+    public void geminiHistoryAgainstLocalFixture() throws Exception {
+        String endpoint = System.getenv("GEMINI_TEST_ENDPOINT");
+        org.junit.Assume.assumeNotNull(endpoint);
+        ContextBuilder builder = builderWithToolTurn(GeminiToolTurn.capture(new JSONObject().put("functionCall", new JSONObject()).put("thoughtSignature", "c2lnbmVkLXRlc3Q=")));
+        Method method = ContextBuilder.class.getDeclaredMethod("buildGeminiMessages", List.class);
+        method.setAccessible(true);
+        JSONArray history = (JSONArray) method.invoke(builder, simpleMessages(builder));
+        JSONObject body = new JSONObject().put("contents", history);
+        java.net.HttpURLConnection connection = (java.net.HttpURLConnection)
+                new java.net.URL(endpoint).openConnection();
+        connection.setRequestMethod("POST");
+        connection.setRequestProperty("x-goog-api-key", "mock-key");
+        connection.setRequestProperty("Content-Type", "application/json");
+        connection.setDoOutput(true);
+        try (java.io.OutputStream output = connection.getOutputStream()) {
+            output.write(body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        try {
+            assertEquals("Gemini tool history must support continuation", 200, connection.getResponseCode());
+        } finally {
+            connection.disconnect();
+        }
+    }
+    @Test
     public void prioritizedPromptKeepsTerminalStateAheadOfOptionalBulkContext() {
         String largeRules = "RULES " + repeated("important ", 800);
         String terminalState = "TERMINATION CONDITION: return the final answer now.";
@@ -150,11 +174,54 @@ public class ContextBuilderProtocolTest {
         assertTrue(last.getString("content").contains("Do not emit a tool call"));
     }
 
+    @Test public void preservesGeminiSignatureAndPairsCallIds() throws Exception {
+        JSONObject remote = new JSONObject().put("functionCall", new JSONObject().put("id", "remote/1"))
+                .put("thoughtSignature", "A+/B==");
+        JSONObject call = new JSONObject();
+        JSONObject response = new JSONObject();
+        JSONObject replay = GeminiToolTurn.replay(GeminiToolTurn.capture(remote), call, response);
+        assertEquals("A+/B==", replay.getString("thoughtSignature"));
+        assertEquals("remote/1", call.getString("id"));
+        assertEquals(call.getString("id"), response.getString("id"));
+    }
+
+    @Test public void unsignedCallsStayDistinctWithoutInventingSignatures() throws Exception {
+        JSONObject remote = new JSONObject().put("functionCall", new JSONObject());
+        String first = GeminiToolTurn.capture(remote);
+        assertFalse(first.equals(GeminiToolTurn.capture(remote)));
+        for (String id : List.of(first, "legacy-call")) {
+            JSONObject response = new JSONObject();
+            assertFalse(GeminiToolTurn.replay(id, new JSONObject(), response).has("thoughtSignature"));
+            assertFalse(response.has("id"));
+        }
+    }
+
+    @Test public void geminiPatchHasRequiredInputAndRoundTripsThroughToolHistory() throws Exception {
+        String patch = "*** Begin Patch\n*** Add File: demo.txt\n+ok\n*** End Patch";
+        JSONObject schema = GeminiToolTurn.patchParameters();
+        assertEquals("input", schema.getJSONArray("required").getString(0));
+        assertEquals("STRING", schema.getJSONObject("properties").getJSONObject("input").getString("type"));
+        String raw = new JSONObject().put("input", patch).toString();
+        assertTrue(pro.sketchware.chat.toolcalling.ToolCall.hasValidArguments(raw));
+        ChatMessage tool = new ChatMessage("apply_patch", raw, 2L, "call");
+        tool.setToolResult("ok");
+        ContextBuilder builder = new ContextBuilder("1", Arrays.asList(new ChatMessage("edit", true, 1L), tool));
+        Method method = ContextBuilder.class.getDeclaredMethod("buildGeminiMessages", List.class);
+        method.setAccessible(true);
+        JSONArray messages = (JSONArray) method.invoke(builder, simpleMessages(builder));
+        assertEquals(patch, messages.getJSONObject(1).getJSONArray("parts").getJSONObject(0)
+                .getJSONObject("functionCall").getJSONObject("args").getString("input"));
+    }
+
     private static ContextBuilder builderWithToolTurn() {
+        return builderWithToolTurn("call_1");
+    }
+
+    private static ContextBuilder builderWithToolTurn(String correlation) {
         List<ChatMessage> messages = new ArrayList<>();
         messages.add(new ChatMessage("inspect", true, 1L));
         ChatMessage tool = new ChatMessage(
-                "read_file", "{\"uri\":\"A.java\"}", 2L, "call_1");
+                "read_file", "{\"uri\":\"A.java\"}", 2L, correlation);
         tool.setToolResult("tool output");
         messages.add(tool);
         return new ContextBuilder("1", messages);

@@ -18,7 +18,6 @@ import pro.sketchware.chat.Tool;
 import pro.sketchware.chat.agent.MultiAgentPolicy;
 
 public final class VoidPortSettings {
-    public static final String PREF_GITHUB_TOKEN = "github_token";
 
     public static final String PREFS_NAME = "ia_settings";
     public static final String PREF_CURRENT_PROVIDER = "current_ai_provider";
@@ -139,7 +138,37 @@ public final class VoidPortSettings {
     public static SharedPreferences prefs(Context context) {
         // Hardened view: API keys and MCP headers are encrypted at rest with the
         // Android Keystore; legacy plaintext values are migrated on first access.
-        return SecurePrefs.of(context);
+        SharedPreferences prefs = SecurePrefs.of(context);
+        initializeGemini(prefs);
+        return prefs;
+    }
+
+    private static synchronized void initializeGemini(SharedPreferences prefs) {
+        if (prefs.getBoolean("gemini_only_v1", false)) return;
+        String keyPref = providerPrefKey("gemini", "api_key");
+        String key = prefs.getString(keyPref, prefs.getString("gemini_api_key", ""));
+        JSONObject previous = getProviderConfigObject(prefs, "gemini");
+        if (key.isEmpty() && previous != null) key = previous.optString("apiKey", "");
+        SharedPreferences.Editor edit = prefs.edit();
+        for (String name : prefs.getAll().keySet()) {
+            if (name.startsWith("provider_config_") || name.endsWith("_api_key")) edit.remove(name);
+        }
+        edit.remove(PREF_PROVIDER_CONFIGS).remove(PREF_CUSTOM_MODELS)
+                .putString(keyPref, key).putString(PREF_CURRENT_PROVIDER, "gemini")
+                .remove(PREF_CURRENT_MODEL).putBoolean("gemini_only_v1", true).apply();
+    }
+
+    public static void saveGeminiCatalog(SharedPreferences prefs, String key, List<String> models)
+            throws org.json.JSONException {
+        if (models.isEmpty()) throw new IllegalArgumentException("Empty Gemini catalog");
+        JSONObject config = defaultProviderConfig("gemini", "Gemini");
+        config.put("enabled", true);
+        config.put("models", new JSONArray(models));
+        String selected = prefs.getString(PREF_CURRENT_MODEL, "");
+        prefs.edit().putString(providerPrefKey("gemini", "api_key"), key)
+                .putString(PREF_PROVIDER_CONFIGS, new JSONArray().put(config).toString())
+                .putString(PREF_CURRENT_PROVIDER, "gemini")
+                .putString(PREF_CURRENT_MODEL, models.contains(selected) ? selected : models.get(0)).apply();
     }
 
     public static String getChatMode(SharedPreferences prefs) {
@@ -242,8 +271,8 @@ public final class VoidPortSettings {
 
         List<ModelOption> options = getVisibleModelOptions(prefs);
         if (options.isEmpty()) {
-            if (provider != null && !provider.trim().isEmpty() && model != null && !model.trim().isEmpty()) {
-                return;
+            if (!"gemini".equals(provider) || !"".equals(model)) {
+                prefs.edit().putString(PREF_CURRENT_PROVIDER, "gemini").remove(PREF_CURRENT_MODEL).apply();
             }
             return;
         }
@@ -268,46 +297,12 @@ public final class VoidPortSettings {
     }
 
     public static boolean isProviderSupportedInChat(String providerId) {
-        return "anthropic".equals(providerId)
-                || "openai".equals(providerId)
-                || "gemini".equals(providerId)
-                || "groq".equals(providerId)
-                || "deepseek".equals(providerId)
-                || "openrouter".equals(providerId)
-                || "siliconflow".equals(providerId)
-                || "tensdaq".equals(providerId)
-                || "aihubmix".equals(providerId)
-                || "suixiang".equals(providerId)
-                || "aliyun".equals(providerId)
-                || "zhipu".equals(providerId)
-                || "bytedance".equals(providerId)
-                || "grok_xai".equals(providerId)
-                || "mistral".equals(providerId)
-                || "minimax".equals(providerId)
-                || "huggingface".equals(providerId)
-                || "opencode_zen".equals(providerId)
-                || "openai_compatible".equals(providerId)
-                || "litellm".equals(providerId)
-                || "ollama".equals(providerId)
-                || "vllm".equals(providerId)
-                || "lm_studio".equals(providerId)
-                || (providerId != null && providerId.startsWith("custom_"));
+        return "gemini".equals(providerId);
     }
 
     public static boolean isProviderConfigured(SharedPreferences prefs, String providerId) {
-        if (!isProviderAllowedByPlan(prefs, providerId)) {
-            return false;
-        }
-        JSONObject custom = getProviderConfigObject(prefs, providerId);
-        if (custom != null) {
-            if (!custom.optBoolean("enabled", true)) {
-                return false;
-            }
-            String baseUrl = custom.optString("baseUrl", "").trim();
-            return !baseUrl.isEmpty()
-                    && (!providerRequiresApiKey(providerId, custom) || hasUsableApiKey(custom));
-        }
-        return false;
+        return "gemini".equals(providerId) && !getProviderModels(prefs, providerId).isEmpty()
+                && !prefs.getString(providerPrefKey("gemini", "api_key"), "").isEmpty();
     }
 
     public static boolean hasUsableApiKey(JSONObject config) {
@@ -332,7 +327,7 @@ public final class VoidPortSettings {
     }
 
     public static boolean isProviderAllowedByPlan(SharedPreferences prefs, String providerId) {
-        return true;
+        return "gemini".equals(providerId);
     }
 
     public static boolean isLocalProvider(String providerId) {
@@ -340,83 +335,15 @@ public final class VoidPortSettings {
     }
 
     public static List<ProviderGroup> getAllProviderGroups(SharedPreferences prefs) {
-        List<ProviderGroup> groups = getCatalogProviderGroups();
-        for (ProviderGroup providerConfigGroup : getProviderConfigGroups(prefs)) {
-            groups.add(providerConfigGroup);
-        }
-        for (ProviderGroup customGroup : getCustomProviderGroups(prefs)) {
-            boolean merged = false;
-            for (ProviderGroup group : groups) {
-                if (!group.providerId.equals(customGroup.providerId)) {
-                    continue;
-                }
-                for (String model : customGroup.models) {
-                    if (!group.models.contains(model)) {
-                        group.models.add(model);
-                    }
-                }
-                merged = true;
-                break;
-            }
-            if (!merged) {
-                groups.add(customGroup);
-            }
-        }
-        List<ProviderGroup> allowed = new ArrayList<>();
-        for (ProviderGroup group : groups) {
-            if (isProviderAllowedByPlan(prefs, group.providerId)) {
-                allowed.add(group);
-            }
-        }
-        return allowed;
+        return List.of(new ProviderGroup("gemini", "gemini", "Gemini", false, getProviderModels(prefs, "gemini")));
     }
 
     public static List<ProviderGroup> getCatalogProviderGroups() {
-        List<ProviderGroup> groups = new ArrayList<>();
-        groups.add(new ProviderGroup("ollama", "ollama", "Ollama Cloud", false, new ArrayList<>()));
-        groups.add(new ProviderGroup("vllm", "vLLM", "vLLM", true, new ArrayList<>()));
-        groups.add(new ProviderGroup("lm_studio", "lmStudio", "LM Studio", true, new ArrayList<>()));
-        groups.add(new ProviderGroup("anthropic", "anthropic", "Anthropic", false, new ArrayList<>()));
-        groups.add(new ProviderGroup("openai", "openAI", "OpenAI", false, new ArrayList<>()));
-        groups.add(new ProviderGroup("deepseek", "deepseek", "DeepSeek", false, new ArrayList<>()));
-        groups.add(new ProviderGroup("openrouter", "openRouter", "OpenRouter", false, new ArrayList<>()));
-        groups.add(new ProviderGroup("openai_compatible", "openAICompatible", "OpenAI-Compatible", false, new ArrayList<>()));
-        groups.add(new ProviderGroup("gemini", "gemini", "Gemini", false, new ArrayList<>()));
-        groups.add(new ProviderGroup("groq", "groq", "Groq", false, new ArrayList<>()));
-        groups.add(new ProviderGroup("grok_xai", "xAI", "Grok (xAI)", false, new ArrayList<>()));
-        groups.add(new ProviderGroup("mistral", "mistral", "Mistral", false, new ArrayList<>()));
-        groups.add(new ProviderGroup("minimax", "minimax", "MiniMax", false, new ArrayList<>()));
-        groups.add(new ProviderGroup("litellm", "liteLLM", "LiteLLM", false, new ArrayList<>()));
-        groups.add(new ProviderGroup("huggingface", "huggingFace", "Hugging Face", false, new ArrayList<>()));
-        return groups;
+        return List.of(new ProviderGroup("gemini", "gemini", "Gemini", false, new ArrayList<>()));
     }
 
     public static List<ProviderCardSpec> getProviderCards() {
-        List<ProviderCardSpec> providers = new ArrayList<>();
-        // Keep the built-in catalog and order aligned with Kelivo v1.2.3.
-        providers.add(provider("openai", "OpenAI", "https://platform.openai.com/api-keys"));
-        providers.add(provider("siliconflow", "SiliconFlow", "https://cloud.siliconflow.cn/account/ak"));
-        providers.add(provider("gemini", "Gemini", "https://aistudio.google.com/apikey"));
-        providers.add(provider("openrouter", "OpenRouter", "https://openrouter.ai/keys"));
-        providers.add(provider("tensdaq", "Tensdaq", null));
-        providers.add(provider("deepseek", "DeepSeek", "https://platform.deepseek.com/api_keys"));
-        providers.add(provider("aihubmix", "AIhubmix", "https://aihubmix.com"));
-        providers.add(provider("suixiang", "随想AI中转站", "https://sui-xiang.com"));
-        providers.add(provider("aliyun", "Aliyun", "https://bailian.console.aliyun.com"));
-        providers.add(provider("zhipu", "Zhipu AI", "https://open.bigmodel.cn"));
-        providers.add(provider("anthropic", "Claude", "https://console.anthropic.com/settings/keys"));
-        providers.add(provider("grok_xai", "Grok", "https://console.x.ai"));
-        providers.add(provider("bytedance", "ByteDance", "https://console.volcengine.com/ark"));
-        // Providers Sketchware offered before the Axion engine; kept so existing setups stay visible
-        providers.add(provider("opencode_zen", "OpenCode Zen", "https://opencode.ai/zen"));
-        providers.add(provider("groq", "Groq", "https://console.groq.com/keys"));
-        providers.add(provider("mistral", "Mistral", "https://console.mistral.ai/api-keys/"));
-        providers.add(provider("minimax", "MiniMax", "https://platform.minimax.io/user-center/basic-information/interface-key"));
-        providers.add(provider("huggingface", "Hugging Face", "https://huggingface.co/settings/tokens"));
-        providers.add(provider("ollama", "Ollama", "https://ollama.com"));
-        providers.add(provider("openai_compatible", "OpenAI-Compatible", null));
-        providers.add(provider("litellm", "LiteLLM", null));
-        return providers;
+        return List.of(provider("gemini", "Gemini", "https://aistudio.google.com/apikey"));
     }
 
     private static ProviderCardSpec provider(String id, String name, String helpUrl) {
@@ -426,34 +353,7 @@ public final class VoidPortSettings {
     }
 
     public static List<ProviderCardSpec> getProviderCards(SharedPreferences prefs) {
-        List<ProviderCardSpec> providers = getProviderCards();
-        JSONArray configs = readProviderConfigs(prefs);
-        for (int i = 0; i < configs.length(); i++) {
-            JSONObject config = configs.optJSONObject(i);
-            if (config == null) {
-                continue;
-            }
-            String providerId = config.optString("id", "").trim();
-            String name = config.optString("name", providerId).trim();
-            if (providerId.isEmpty() || "kelivoin".equals(providerId) || name.isEmpty()) {
-                continue;
-            }
-            if (isBuiltInProviderId(providerId)) {
-                continue;
-            }
-            ProviderCardSpec spec = new ProviderCardSpec(providerId, name, "Custom provider", null, true)
-                    .addField("API Key", providerPrefKey(providerId, "api_key"), "", true, providerPrefKey(providerId, "enabled"))
-                    .addField("Base URL", providerPrefKey(providerId, "base_url"), defaultBaseForProviderType(providerType(config)), false, null)
-                    .addField("Headers JSON", providerPrefKey(providerId, "headers"), "{}", false, null);
-            providers.add(spec);
-        }
-        List<ProviderCardSpec> allowed = new ArrayList<>();
-        for (ProviderCardSpec provider : providers) {
-            if (isProviderAllowedByPlan(prefs, provider.providerId)) {
-                allowed.add(provider);
-            }
-        }
-        return allowed;
+        return getProviderCards();
     }
 
     public static JSONArray readProviderConfigs(SharedPreferences prefs) {

@@ -90,8 +90,6 @@ import dev.aldi.sayuti.editor.manage.LibraryDownloaderDialogFragment;
 import dev.aldi.sayuti.editor.manage.LocalLibrariesUtil;
 import org.cosmic.ide.dependency.resolver.api.Artifact;
 import pro.sketchware.chat.port.VoidPortAiAutocompleteLanguage;
-import pro.sketchware.chat.port.GitHubProjectSyncService;
-import pro.sketchware.chat.port.VoidPortSettings;
 import pro.sketchware.R;
 import pro.sketchware.databinding.ActivityAndroidStudioProjectBinding;
 import pro.sketchware.databinding.ItemStudioFileTreeBinding;
@@ -129,7 +127,6 @@ public class AndroidStudioProjectActivity extends BaseAppCompatActivity {
     private static final int MENU_READ_ONLY = 25;
     private static final int MENU_SMOOTH_MODE = 26;
     private static final int MENU_PREFERENCES = 27;
-    private static final int MENU_GITHUB = 28;
     private static final int MENU_EXPORT_SWB = 29;
     private static final int REQUEST_PICK_STUDIO_ICON = 23051;
     private static final int MAX_TREE_NODES = 900;
@@ -270,7 +267,6 @@ public class AndroidStudioProjectActivity extends BaseAppCompatActivity {
         addToolbarAction(menu, MENU_PREFERENCES, R.string.studio_action_preferences, R.drawable.ic_mtrl_settings, MenuItem.SHOW_AS_ACTION_NEVER);
         addToolbarAction(menu, MENU_DEPENDENCIES, R.string.studio_action_dependencies, R.drawable.ic_mtrl_package, MenuItem.SHOW_AS_ACTION_NEVER);
         addToolbarAction(menu, MENU_EXPORT_SWB, R.string.studio_action_export_swb, R.drawable.ic_mtrl_export, MenuItem.SHOW_AS_ACTION_NEVER);
-        addToolbarAction(menu, MENU_GITHUB, getString(R.string.github_versioning_menu), R.drawable.ic_github, MenuItem.SHOW_AS_ACTION_NEVER);
 
         binding.studioToolbar.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == MENU_SAVE) {
@@ -326,11 +322,6 @@ public class AndroidStudioProjectActivity extends BaseAppCompatActivity {
             if (item.getItemId() == MENU_EXPORT_SWB) {
                 logStudioAction("export_swb");
                 exportStudioProjectAsSwb();
-                return true;
-            }
-            if (item.getItemId() == MENU_GITHUB) {
-                logStudioAction("github");
-                showGitHubVersioningDialog();
                 return true;
             }
             if (item.getItemId() == MENU_SEARCH) {
@@ -467,7 +458,6 @@ public class AndroidStudioProjectActivity extends BaseAppCompatActivity {
         setToolbarItem(menu, MENU_ADD_ICON, projectLoaded, projectLoaded);
         setToolbarItem(menu, MENU_DEPENDENCIES, projectLoaded, projectLoaded);
         setToolbarItem(menu, MENU_EXPORT_SWB, projectLoaded, projectLoaded);
-        setToolbarItem(menu, MENU_GITHUB, projectLoaded, projectLoaded);
         setToolbarItem(menu, MENU_RENAME, canModifySelected, canModifySelected);
         setToolbarItem(menu, MENU_DELETE, canModifySelected, canModifySelected);
     }
@@ -536,146 +526,6 @@ public class AndroidStudioProjectActivity extends BaseAppCompatActivity {
                 });
             }
         }, "export-studio-swb").start();
-    }
-
-    private void showGitHubVersioningDialog() {
-        if (projectRoot == null || !projectRoot.isDirectory()) {
-            SketchwareUtil.toast(getString(R.string.github_versioning_project_missing));
-            return;
-        }
-        SharedPreferences prefs = getSharedPreferences(VoidPortSettings.PREFS_NAME, MODE_PRIVATE);
-        if (prefs.getString(VoidPortSettings.PREF_GITHUB_TOKEN, "").trim().isEmpty()) {
-            new MaterialAlertDialogBuilder(this)
-                    .setTitle(R.string.github_versioning_menu)
-                    .setMessage(R.string.github_versioning_token_required)
-                    .setPositiveButton(android.R.string.ok, null)
-                    .show();
-            return;
-        }
-        GitHubProjectSyncService.Binding saved = GitHubProjectSyncService.loadBinding(prefs, scId);
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 20,
-                getResources().getDisplayMetrics());
-        form.setPadding(pad, 0, pad, 0);
-        EditText owner = githubField(getString(R.string.github_versioning_owner_hint), saved.owner);
-        EditText repo = githubField(getString(R.string.github_versioning_repository_hint), saved.repo.isEmpty() ? safeRepositoryName() : saved.repo);
-        EditText branch = githubField(getString(R.string.github_versioning_branch_hint), saved.branch);
-        EditText message = githubField(getString(R.string.github_versioning_commit_hint), getString(R.string.github_versioning_default_commit));
-        form.addView(owner);
-        form.addView(repo);
-        form.addView(branch);
-        form.addView(message);
-
-        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.github_versioning_title)
-                .setMessage(R.string.github_versioning_description)
-                .setView(form)
-                .setNegativeButton(R.string.github_versioning_cancel, null)
-                .setNeutralButton(R.string.github_versioning_create_repository, null)
-                .setPositiveButton(saved.isValid() ? R.string.github_versioning_commit_push : R.string.github_versioning_connect, null)
-                .create();
-        dialog.setOnShowListener(ignored -> {
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-                String repository = repo.getText().toString().trim();
-                if (repository.isEmpty()) {
-                    repo.setError(getString(R.string.github_versioning_repository_required));
-                    return;
-                }
-                setGitHubDialogBusy(dialog, true, getString(R.string.github_versioning_creating));
-                new Thread(() -> {
-                    try {
-                        GitHubProjectSyncService.Binding created = GitHubProjectSyncService.createRepository(
-                                prefs, scId, repository, branch.getText().toString(), true);
-                        runOnUiThread(() -> {
-                            dialog.dismiss();
-                            SketchwareUtil.toast(getString(R.string.github_versioning_repository_created,
-                                    created.owner, created.repo));
-                            showGitHubVersioningDialog();
-                        });
-                    } catch (Exception e) {
-                        runOnUiThread(() -> showGitHubDialogError(dialog, e));
-                    }
-                }, "github-create-repository").start();
-            });
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                String nextOwner = owner.getText().toString();
-                String nextRepo = repo.getText().toString();
-                String nextBranch = branch.getText().toString();
-                boolean sameTarget = saved.owner.equals(nextOwner.trim())
-                        && saved.repo.equals(nextRepo.trim()) && saved.branch.equals(nextBranch.trim());
-                GitHubProjectSyncService.Binding binding = new GitHubProjectSyncService.Binding(
-                        nextOwner, nextRepo, nextBranch, sameTarget ? saved.lastCommitSha : "");
-                if (!binding.isValid()) {
-                    owner.setError(binding.owner.isEmpty() ? getString(R.string.github_versioning_required) : null);
-                    repo.setError(binding.repo.isEmpty() ? getString(R.string.github_versioning_required) : null);
-                    return;
-                }
-                saveCurrentFile(false);
-                setGitHubDialogBusy(dialog, true, getString(saved.isValid()
-                        ? R.string.github_versioning_sending : R.string.github_versioning_connecting));
-                new Thread(() -> {
-                    try {
-                        if (!saved.isValid()) {
-                            GitHubProjectSyncService.verifyAndSaveBinding(prefs, scId, binding);
-                            runOnUiThread(() -> {
-                                dialog.dismiss();
-                                SketchwareUtil.toast(getString(R.string.github_versioning_connected));
-                                showGitHubVersioningDialog();
-                            });
-                            return;
-                        }
-                        GitHubProjectSyncService.SyncResult result = GitHubProjectSyncService.pushSnapshot(
-                                prefs, scId, projectRoot, binding, message.getText().toString());
-                        runOnUiThread(() -> {
-                            dialog.dismiss();
-                            new MaterialAlertDialogBuilder(this)
-                                    .setTitle(R.string.github_versioning_push_complete)
-                                    .setMessage(getString(R.string.github_versioning_push_summary,
-                                            result.fileCount, result.commitSha.substring(0,
-                                                    Math.min(7, result.commitSha.length()))))
-                                    .setNegativeButton(R.string.github_versioning_close, null)
-                                    .setPositiveButton(R.string.github_versioning_open_github, (d, which) ->
-                                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(result.url))))
-                                    .show();
-                        });
-                    } catch (Exception e) {
-                        runOnUiThread(() -> showGitHubDialogError(dialog, e));
-                    }
-                }, "github-project-sync").start();
-            });
-        });
-        dialog.show();
-    }
-
-    private EditText githubField(String hint, String value) {
-        EditText field = new EditText(this);
-        field.setHint(hint);
-        field.setSingleLine(true);
-        field.setText(value == null ? "" : value);
-        return field;
-    }
-
-    private String safeRepositoryName() {
-        CharSequence title = binding == null ? "" : binding.studioToolbar.getTitle();
-        String value = title == null ? "android-studio-project" : title.toString();
-        value = value.trim().replaceAll("[^A-Za-z0-9_.-]", "-").replaceAll("-+", "-");
-        return value.isEmpty() ? "android-studio-project" : value;
-    }
-
-    private void setGitHubDialogBusy(AlertDialog dialog, boolean busy, String label) {
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!busy);
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(!busy);
-        if (busy) dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText(label);
-    }
-
-    private void showGitHubDialogError(AlertDialog dialog, Exception error) {
-        setGitHubDialogBusy(dialog, false, getString(R.string.github_versioning_try_again));
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.github_versioning_failure)
-                .setMessage(error.getMessage() == null ? error.toString() : error.getMessage())
-                .setPositiveButton(android.R.string.ok, null)
-                .show();
     }
 
     private void setupEditor() {

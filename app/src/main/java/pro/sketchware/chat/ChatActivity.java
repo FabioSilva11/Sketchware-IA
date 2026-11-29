@@ -971,24 +971,20 @@ public class ChatActivity extends BaseAppCompatActivity {
     }
 
     private void showModelSelectorMenu(SharedPreferences prefs) {
-        refreshManagedAiState(false);
-        KelivoModelBottomSheet.show(this, (providerId, modelId) -> {
-            AxionAnalytics.logEvent(
-                    this,
-                    AxionAnalytics.Events.MODEL_SELECTED,
-                    AxionAnalytics.params(
-                            AxionAnalytics.Params.SOURCE,
-                            "model_sheet",
-                            AxionAnalytics.Params.ENABLED,
-                            KelivoModelSheetAdapter.supportsImageInput(
-                                    this,
-                                    providerId,
-                                    modelId)));
-            updateModelUI();
-            updateThreadSummary();
-            String selectedLabel = providerId + " / " + modelId;
-            Toast.makeText(this, getString(R.string.chat_model_changed, selectedLabel), Toast.LENGTH_SHORT).show();
-        });
+        List<String> models = VoidPortSettings.getProviderModels(prefs, "gemini");
+        if (models.isEmpty()) {
+            startActivity(new Intent(this, pro.sketchware.chat.provider.IaSettingsActivity.class));
+            return;
+        }
+        String selected = prefs.getString(VoidPortSettings.PREF_CURRENT_MODEL, "");
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle("Gemini")
+                .setSingleChoiceItems(models.toArray(new String[0]), models.indexOf(selected), (dialog, index) -> {
+                    new AiSettingsRepository(this).select("gemini", models.get(index));
+                    updateModelUI();
+                    updateThreadSummary();
+                    dialog.dismiss();
+                }).show();
     }
 
     private void refreshManagedAiState(boolean notifyErrors) {
@@ -2743,7 +2739,7 @@ public class ChatActivity extends BaseAppCompatActivity {
             createNewThread();
             return true;
         } else if (item.getItemId() == R.id.menu_model_catalog) {
-            showModelCatalogDialog();
+            showModelSelectorMenu(AiChatSettingsHelper.prefs(this));
             return true;
         } else if (item.getItemId() == R.id.menu_clear_chat) {
             clearChat();
@@ -2793,52 +2789,6 @@ public class ChatActivity extends BaseAppCompatActivity {
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
     }
-
-    private void showModelCatalogDialog() {
-        SharedPreferences prefs = AiChatSettingsHelper.prefs(this);
-        RecyclerView recyclerView = new RecyclerView(this);
-        int pad = dp(16);
-        recyclerView.setPadding(pad, pad, pad, pad);
-        recyclerView.setClipToPadding(false);
-        List<String> lines = buildModelCatalogLines(prefs);
-        ChatSimpleTextAdapter adapter = new ChatSimpleTextAdapter();
-        adapter.setItems(lines);
-        recyclerView.setAdapter(adapter);
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.chat_model_catalog_title)
-                .setView(recyclerView)
-                .setPositiveButton(R.string.chat_model_refresh_local, (dialog, which) -> refreshLocalModels())
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
-    }
-
-    private List<String> buildModelCatalogLines(SharedPreferences prefs) {
-        List<String> lines = new ArrayList<>();
-        for (VoidPortSettings.ProviderGroup group : VoidPortSettings.getAllProviderGroups(prefs)) {
-            if (!VoidPortSettings.isProviderSupportedInChat(group.providerId)) {
-                continue;
-            }
-            boolean configured = VoidPortSettings.isProviderConfigured(prefs, group.providerId);
-            String providerState = configured
-                    ? getString(R.string.chat_model_provider_state_ok)
-                    : getString(R.string.chat_model_provider_state_setup);
-            if (group.models.isEmpty()) {
-                lines.add(providerState + " - " + group.label + "\n" + getString(R.string.chat_model_no_catalog_models));
-                continue;
-            }
-            for (String model : group.models) {
-                VoidPortModelCapabilities.Capabilities capabilities =
-                        VoidPortModelCapabilities.getModelCapabilities(group.providerId, model);
-                lines.add(providerState + " - " + group.label + " / " + model + "\n" +
-                        formatModelCapabilities(capabilities));
-            }
-        }
-        if (lines.isEmpty()) {
-            lines.add(getString(R.string.chat_no_models_available));
-        }
-        return lines;
-    }
-
 
     private void showThreadActionsSheet(ChatThread thread) {
         if (thread == null) {
@@ -3022,19 +2972,6 @@ public class ChatActivity extends BaseAppCompatActivity {
                 + " | tools=" + capabilities.toolFormat
                 + " | reasoning=" + reasoning
                 + " | fim=" + capabilities.supportsFim;
-    }
-
-    private void refreshLocalModels() {
-        Toast.makeText(this, R.string.chat_model_refresh_started, Toast.LENGTH_SHORT).show();
-        for (String provider : new String[]{"ollama", "vllm", "lm_studio"}) {
-            VoidPortRefreshModelService.refreshProviderAsync(this, provider, true, result -> {
-                updateModelUI();
-                String message = result.state == VoidPortRefreshModelService.RefreshState.FINISHED
-                        ? getString(R.string.chat_model_refresh_done, result.providerId, result.models.size())
-                        : getString(R.string.chat_model_refresh_error, result.providerId, result.error);
-                Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
-            });
-        }
     }
 
     private void clearChat() {

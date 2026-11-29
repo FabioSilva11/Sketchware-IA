@@ -72,7 +72,7 @@ public final class VoidPortLlmMessage {
     }
 
     public static ProviderConfig resolveProviderConfig(SharedPreferences prefs, String providerId) {
-        if (providerId == null || providerId.trim().isEmpty()) return null;
+        if (!"gemini".equals(providerId) || !VoidPortSettings.isProviderConfigured(prefs, providerId)) return null;
         JSONObject config = VoidPortSettings.getProviderConfigObject(prefs, providerId);
         if (config == null) {
             String displayName = providerId;
@@ -119,7 +119,7 @@ public final class VoidPortLlmMessage {
             baseUrl = VoidPortSettings.defaultBaseForProviderType(providerId);
         }
         String chatPath = config.optString("chatPath", VoidPortSettings.defaultChatPathForProviderType(type));
-        String apiKey = activeApiKey(prefs, providerId, config.optString("apiKey", ""));
+        String apiKey = prefs.getString(VoidPortSettings.providerPrefKey("gemini", "api_key"), "");
         JSONObject headers = readHeadersJson(config.optString("headers", "{}"));
 
         if ("gemini".equals(type)) {

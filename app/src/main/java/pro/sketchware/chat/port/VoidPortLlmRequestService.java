@@ -54,8 +54,8 @@ public final class VoidPortLlmRequestService {
             throw new Exception("Context unavailable.");
         }
         SharedPreferences prefs = SecurePrefs.of(context);
-        String providerId = prefs.getString(AiChatSettingsHelper.PREF_CURRENT_PROVIDER, "groq");
-        String modelName = prefs.getString(AiChatSettingsHelper.PREF_CURRENT_MODEL, "llama-3.1-8b-instant");
+        String providerId = prefs.getString(AiChatSettingsHelper.PREF_CURRENT_PROVIDER, "gemini");
+        String modelName = prefs.getString(AiChatSettingsHelper.PREF_CURRENT_MODEL, "");
         ProviderConfig providerConfig = VoidPortLlmMessage.resolveProviderConfig(prefs, providerId);
         if (providerConfig == null) {
             throw new Exception("Unsupported provider: " + providerId);

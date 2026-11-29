@@ -52,6 +52,26 @@ public class SketchwareProjectFileSystemTest {
     }
 
     @Test
+    public void gameSceneChangesAreWrittenToTheJsonReadByTheGameEditor() throws IOException {
+        String path = "data/601/game/game_project.json";
+        String scene = "{\"scId\":\"601\",\"scenes\":[{\"id\":\"level1\"}]}";
+        fs.writeText(path, scene);
+        assertEquals(scene, new String(raw(path), StandardCharsets.UTF_8));
+        assertEquals(scene, fs.readText(path));
+        assertFalse(fs.canWrite("data/602/game/game_project.json"));
+    }
+
+    @Test
+    public void studioEditsGradleSourcesRelativeToItsOwnProjectFolder() throws IOException {
+        File studio = new File(root, "mysc/list/603");
+        LocalFolderWorkspaceFileSystem studioFiles = new LocalFolderWorkspaceFileSystem(studio);
+        String path = "app/src/main/java/demo/Main.java";
+        studioFiles.writeText(path, "package demo; class Main {}");
+        assertEquals("package demo; class Main {}", studioFiles.readText(path));
+        assertTrue(new File(studio, path).isFile());
+    }
+
+    @Test
     public void readsEncryptedProjectFilesAsText() {
         assertEquals(VIEW, fs.readText("data/601/view"));
         assertEquals("{\"my_ws_name\":\"Loja\"}", fs.readText("mysc/list/601/project"));

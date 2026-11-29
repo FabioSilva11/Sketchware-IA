@@ -343,6 +343,10 @@ public class ContextBuilder {
         String projectId = runProjectId();
         String projectKindGuidance = ProjectPathResolver.nativeProject(projectId) != null
                 ? trimToTokens(buildSketchwareProjectGuidance(projectId), 900)
+                : projectId != null && ProjectManager.isAndroidStudioProject(projectId)
+                ? "Android Studio project: the workspace root is the project's Gradle directory. "
+                        + "List . and use paths such as settings.gradle and app/src/main relative to it. "
+                        + "Do not prepend .sketchware, mysc/list or the project ID."
                 : portedPromptsEnabled
                 ? trimToTokens(buildProjectKindGuidance(), 460)
                 : "";
@@ -440,6 +444,11 @@ public class ContextBuilder {
     }
 
     private String buildSketchwareProjectGuidance(String id) {
+        if (pro.sketchware.workspace.RecentProjectsRegistry.isGameProject(ProjectManager.b(id))) {
+            return "Sketchware 2D game. Read and edit data/" + id
+                    + "/game/game_project.json for scenes, objects, HUD, scripts, prefabs and variables. "
+                    + "Preserve IDs and references. Assets and project configuration live in the project's Sketchware folders.";
+        }
         return "SKETCHWARE PROJECT GUIDELINES:\n"
                 + "- This is a native Sketchware project (id " + id + "). Paths are relative to the .sketchware folder; only this project's folders exist.\n"
                 + "- The tools decrypt Sketchware's encrypted project files on read and encrypt them again on write: read and edit them as the text shown.\n"
@@ -1186,18 +1195,14 @@ public class ContextBuilder {
                         modelParts = new JSONArray();
                         modelMessage.put("parts", modelParts);
                     }
-                    modelParts.put(new JSONObject()
-                            .put("functionCall", new JSONObject()
-                                    .put("name", message.toolName)
-                                    .put("args", parseJsonObject(message.toolArgs))));
-
-                    array.put(new JSONObject()
-                            .put("role", "user")
-                            .put("parts", new JSONArray().put(new JSONObject()
-                                    .put("functionResponse", new JSONObject()
-                                             .put("name", message.toolName)
-                                             .put("response", new JSONObject()
-                                                     .put("result", nonEmptyToolResult(message.toolResult)))))));
+                    JSONObject call = new JSONObject().put("name", message.toolName)
+                            .put("args", "apply_patch".equals(message.toolName) && message.toolArgs.startsWith("*** Begin Patch")
+                                    ? new JSONObject().put("input", message.toolArgs) : parseJsonObject(message.toolArgs));
+                    JSONObject response = new JSONObject().put("name", message.toolName)
+                            .put("response", new JSONObject().put("result", nonEmptyToolResult(message.toolResult)));
+                    modelParts.put(GeminiToolTurn.replay(message.toolId, call, response));
+                    array.put(new JSONObject().put("role", "user").put("parts",
+                            new JSONArray().put(new JSONObject().put("functionResponse", response))));
                 }
             } catch (Exception ignored) {
             }

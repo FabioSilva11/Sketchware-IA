@@ -41,7 +41,7 @@ public final class AiSettingsRepository {
         VoidPortSettings.ensureValidCurrentSelection(preferences);
         String providerId = preferences.getString(
                 VoidPortSettings.PREF_CURRENT_PROVIDER,
-                "openai"
+                "gemini"
         );
         String modelName = preferences.getString(
                 VoidPortSettings.PREF_CURRENT_MODEL,
@@ -63,7 +63,7 @@ public final class AiSettingsRepository {
         return selection != null
                 && !selection.providerId.isEmpty()
                 && selection.providerConfig != null
-                && VoidPortSettings.isProviderConfigured(preferences, selection.providerId);
+                && VoidPortSettings.isCurrentSelectionValid(preferences, selection.providerId, selection.modelName);
     }
 
     public void select(String providerId, String modelName) {

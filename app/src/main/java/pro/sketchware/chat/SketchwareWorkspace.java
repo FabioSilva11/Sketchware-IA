@@ -42,7 +42,8 @@ public final class SketchwareWorkspace {
         String root = rootOf(scId).getAbsolutePath();
         return new Workspace(scId, name instanceof String s && !s.isEmpty() ? s : scId, root,
                 displayPathOf(scId), false, Workspace.PermissionState.GRANTED, System.currentTimeMillis(),
-                ProjectManager.isAndroidStudioProject(scId) ? "Android Studio (Gradle)" : "Sketchware");
+                pro.sketchware.workspace.RecentProjectsRegistry.isAndroidStudioProject(project) ? "Android Studio (Gradle)"
+                        : pro.sketchware.workspace.RecentProjectsRegistry.isGameProject(project) ? "Sketchware 2D Game" : "Sketchware");
     }
 
     /** @return The files the agent may use for this project, or null when no project has this id. */

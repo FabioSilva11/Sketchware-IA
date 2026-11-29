@@ -193,6 +193,19 @@ public class ApplyPatchCommitEvalTest {
         assertEquals("class One { /* v2 */ }\n", fs.readText("src/One.java"));
     }
 
+    @Test
+    public void geminiFunctionArgumentsCreateWorkspaceFile() throws Exception {
+        String patch = "*** Begin Patch\n*** Add File: demo.txt\n+ok\n*** End Patch";
+        String args = new JSONObject().put("input", patch).toString();
+        FakeAgentLlmGateway gateway = new FakeAgentLlmGateway(
+                FakeAgentLlmGateway.ScriptedTurn.toolCall("apply_patch", args),
+                FakeAgentLlmGateway.ScriptedTurn.text("Done"));
+        AgentRuntime runtime = new AgentRuntime.Builder(gateway)
+                .events(events).toolRegistry(patchOnlyRegistry()).build();
+        runtime.run(Agent.Builder.forName("coder", "Edit files").build(), "Edit", SC);
+        assertEquals("ok\n", fs.readText("demo.txt"));
+    }
+
     // ------------------------------------------------------------------
 
     /** A registry carrying ONLY apply_patch, bound to the injected filesystem. */

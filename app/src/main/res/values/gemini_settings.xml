@@ -1,0 +1,8 @@
+<resources>
+    <string name="gemini_key_label">Chave da API Gemini</string>
+    <string name="gemini_save">Salvar</string>
+    <string name="gemini_key_required">Informe a chave da API Gemini.</string>
+    <string name="gemini_loading_models">Consultando os modelos disponíveis…</string>
+    <string name="gemini_saved_models">%1$d modelos disponíveis no chat.</string>
+    <string name="gemini_save_failed">Não foi possível salvar. Confira a chave, a conexão e o acesso aos modelos e tente novamente.</string>
+</resources>
