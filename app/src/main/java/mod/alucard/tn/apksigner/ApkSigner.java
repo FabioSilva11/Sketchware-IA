@@ -29,6 +29,7 @@ public class ApkSigner {
      * @param callback   Callback for System.out during signing. May be null
      */
     public void signWithTestKey(@NonNull String inputPath, @NonNull String outputPath, @Nullable LogCallback callback) {
+        LogCallback.errorCount.set(0);
         try (LogWriter logger = new LogWriter(callback)) {
             long savedTimeMillis = System.currentTimeMillis();
             PrintStream oldOut = System.out;
@@ -76,6 +77,7 @@ public class ApkSigner {
     public void signWithKeyStore(@NonNull String inputFilePath, @NonNull String outputFilePath,
                                  @NonNull String keyStorePath, @NonNull String keyStorePassword,
                                  @NonNull String keyStoreKeyAlias, @NonNull String keyPassword, @Nullable LogCallback callback) {
+        LogCallback.errorCount.set(0);
         try (LogWriter logger = new LogWriter(callback)) {
             long savedTimeMillis = System.currentTimeMillis();
             PrintStream oldOut = System.out;

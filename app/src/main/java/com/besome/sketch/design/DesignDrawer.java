@@ -10,6 +10,7 @@ import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -108,15 +109,21 @@ public class DesignDrawer extends LinearLayout {
 
         ScrollView scrollView = new ScrollView(context);
         scrollView.setFillViewport(true);
-        scrollView.setClipToPadding(false);
-        addView(scrollView, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
+        scrollView.setClipToPadding(true);
+        scrollView.setVerticalScrollBarEnabled(false);
+        addView(scrollView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         LinearLayout content = new LinearLayout(getContext());
         content.setOrientation(VERTICAL);
+        /* ScrollView measures its child with FrameLayout.LayoutParams and gives a
+         * param-less child MATCH_PARENT height, which caps the drawer to one screen
+         * and leaves the remaining items below the scrollable area. */
+        content.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         scrollView.addView(content);
 
-        UI.addSystemWindowInsetToPadding(scrollView, false, true, false, false);
-        UI.addSystemWindowInsetToPadding(this, false, false, true, true);
+        UI.addSystemWindowInsetToPadding(scrollView, false, true, false, true);
+        UI.addSystemWindowInsetToPadding(this, false, false, true, false);
 
         addDrawerSubheaderItem(R.string.design_drawer_menu_title, content);
         addDrawerItem(R.id.item_library_manager, R.drawable.ic_mtrl_category, R.string.design_drawer_menu_title_library, R.string.design_drawer_menu_description_library, content);

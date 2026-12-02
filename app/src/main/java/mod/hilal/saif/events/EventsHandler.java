@@ -366,7 +366,8 @@ public class EventsHandler {
                                 Object code = customEvent.get("code");
 
                                 if (code instanceof String) {
-                                    yield String.format(((String) code).replace("###", targetId), param);
+                                    yield ((String) code).replace("###", targetId)
+                                            .replace("%s", param != null ? param : "null");
                                 } else {
                                     SketchwareUtil.toastError("Found invalid code data type in Custom Event #" + (i + 1));
                                 }
@@ -489,7 +490,8 @@ public class EventsHandler {
                             Object code = customListener.get("code");
 
                             if (code instanceof String) {
-                                yield String.format(((String) code).replace("###", var), param);
+                                yield ((String) code).replace("###", var)
+                                        .replace("%s", param != null ? param : "null");
                             } else {
                                 SketchwareUtil.toastError("Found invalid code data type in Custom Event #" + (i + 1));
                             }
