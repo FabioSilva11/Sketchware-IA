@@ -1,8 +1,11 @@
 package com.besome.sketch.editor.view;
 
+import android.view.Gravity;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.besome.sketch.beans.LayoutBean;
 import com.besome.sketch.beans.ViewBean;
 
 import java.util.ArrayList;
@@ -54,9 +57,18 @@ public final class LayoutRelations {
         return parentType == ViewBeans.VIEW_TYPE_LAYOUT_CONSTRAINTLAYOUT;
     }
 
+    public static boolean isFrame(int parentType) {
+        return parentType == ViewBeans.VIEW_TYPE_LAYOUT_FRAMELAYOUT;
+    }
+
     public static boolean supports(@Nullable ViewBean bean) {
         return bean != null && bean.id != null && !bean.id.startsWith("_")
                 && (isRelative(bean.parentType) || isConstraint(bean.parentType));
+    }
+
+    public static boolean supportsResize(@Nullable ViewBean bean) {
+        return bean != null && bean.id != null && !bean.id.startsWith("_")
+                && (isRelative(bean.parentType) || isConstraint(bean.parentType) || isFrame(bean.parentType));
     }
 
     private static boolean isHorizontal(Side side) {
@@ -272,11 +284,125 @@ public final class LayoutRelations {
 
     /** Pins the view at a position (dp) from the parent's top-start corner. */
     public static void placeAt(@NonNull ViewBean bean, int leftDp, int topDp) {
+        placeAt(bean, leftDp, topDp, 0, 0, 0, 0);
+    }
+
+    /**
+     * Pins a dropped view at {@code (leftDp, topDp)}. In a RelativeLayout (when parent dimensions
+     * are known), matches Android Studio's {@code RelativeDropHandler}: anchors each axis to the
+     * nearest parent edge (start vs end, top vs bottom) based on the widget's center.
+     */
+    public static void placeAt(@NonNull ViewBean bean, int leftDp, int topDp,
+                               int widgetWidthDp, int widgetHeightDp,
+                               int parentWidthDp, int parentHeightDp) {
         clearAll(bean);
-        connect(bean, Side.START, PARENT, Side.START);
-        connect(bean, Side.TOP, PARENT, Side.TOP);
-        bean.layout.marginLeft = Math.max(0, leftDp);
-        bean.layout.marginTop = Math.max(0, topDp);
+        boolean relative = isRelative(bean.parentType);
+        if (relative && parentWidthDp > 0 && widgetWidthDp >= 0
+                && leftDp + widgetWidthDp / 2f > parentWidthDp / 2f) {
+            connect(bean, Side.END, PARENT, Side.END);
+            bean.layout.marginRight = Math.max(0, parentWidthDp - (leftDp + widgetWidthDp));
+            bean.layout.marginLeft = 0;
+        } else {
+            connect(bean, Side.START, PARENT, Side.START);
+            bean.layout.marginLeft = Math.max(0, leftDp);
+            bean.layout.marginRight = 0;
+        }
+        if (relative && parentHeightDp > 0 && widgetHeightDp >= 0
+                && topDp + widgetHeightDp / 2f > parentHeightDp / 2f) {
+            connect(bean, Side.BOTTOM, PARENT, Side.BOTTOM);
+            bean.layout.marginBottom = Math.max(0, parentHeightDp - (topDp + widgetHeightDp));
+            bean.layout.marginTop = 0;
+        } else {
+            connect(bean, Side.TOP, PARENT, Side.TOP);
+            bean.layout.marginTop = Math.max(0, topDp);
+            bean.layout.marginBottom = 0;
+        }
+    }
+
+    /**
+     * Places a FrameLayout child using its 9-zone {@code layout_gravity} and edge margins on the
+     * anchored sides (clearing margins on free/centered sides so it centers and doesn't shift).
+     */
+    public static void placeInFrame(@NonNull ViewBean bean, int gravity,
+                                    int marginLeftDp, int marginTopDp,
+                                    int marginRightDp, int marginBottomDp) {
+        bean.parentAttributes.clear();
+        bean.layout.layoutGravity = gravity == (Gravity.LEFT | Gravity.TOP) ? LayoutBean.GRAVITY_NONE : gravity;
+        int resolved = gravity == LayoutBean.GRAVITY_NONE ? (Gravity.LEFT | Gravity.TOP) : gravity;
+        int h = resolved & Gravity.HORIZONTAL_GRAVITY_MASK;
+        int v = resolved & Gravity.VERTICAL_GRAVITY_MASK;
+        bean.layout.marginLeft = h == Gravity.RIGHT || h == Gravity.CENTER_HORIZONTAL ? 0 : Math.max(0, marginLeftDp);
+        bean.layout.marginRight = h == Gravity.RIGHT ? Math.max(0, marginRightDp) : 0;
+        bean.layout.marginTop = v == Gravity.BOTTOM || v == Gravity.CENTER_VERTICAL ? 0 : Math.max(0, marginTopDp);
+        bean.layout.marginBottom = v == Gravity.BOTTOM ? Math.max(0, marginBottomDp) : 0;
+    }
+
+    /** Minimum size (dp) when resizing a widget directly on the canvas. */
+    public static final int MIN_RESIZE_DP = 12;
+
+    /**
+     * Updates {@code width}/{@code height} (in dp) after a canvas resize drag, and adjusts the margin
+     * of an anchored leading/trailing edge (matching Android Studio's {@code RelativeResizeTarget}
+     * and {@code FrameResizeTarget}) so the opposite edge stays in place.
+     */
+    public static void resizeBy(@NonNull ViewBean bean,
+                                int oldWidthDp, int oldHeightDp,
+                                int newWidthDp, int newHeightDp,
+                                boolean resizeLeft, boolean resizeTop,
+                                boolean resizeWidth, boolean resizeHeight) {
+        if (resizeWidth) {
+            bean.layout.width = resizeAxis(bean, true, oldWidthDp, newWidthDp, resizeLeft);
+        }
+        if (resizeHeight) {
+            bean.layout.height = resizeAxis(bean, false, oldHeightDp, newHeightDp, resizeTop);
+        }
+    }
+
+    private static int resizeAxis(ViewBean bean, boolean horizontal, int oldSizeDp, int newSizeDp, boolean resizeLeading) {
+        int clamped = Math.max(MIN_RESIZE_DP, newSizeDp);
+        int delta = clamped - Math.max(0, oldSizeDp);
+        if (delta == 0) return clamped;
+        if (isFrame(bean.parentType)) {
+            int resolved = bean.layout.layoutGravity == LayoutBean.GRAVITY_NONE
+                    ? (Gravity.LEFT | Gravity.TOP)
+                    : bean.layout.layoutGravity;
+            int axisGravity = resolved & (horizontal ? Gravity.HORIZONTAL_GRAVITY_MASK : Gravity.VERTICAL_GRAVITY_MASK);
+            boolean anchoredLeading = horizontal ? (axisGravity != Gravity.RIGHT && axisGravity != Gravity.CENTER_HORIZONTAL)
+                    : (axisGravity != Gravity.BOTTOM && axisGravity != Gravity.CENTER_VERTICAL);
+            boolean anchoredTrailing = horizontal ? (axisGravity == Gravity.RIGHT) : (axisGravity == Gravity.BOTTOM);
+            Side marginSide = null;
+            if (resizeLeading && anchoredLeading) {
+                marginSide = horizontal ? Side.START : Side.TOP;
+            } else if (!resizeLeading && anchoredTrailing) {
+                marginSide = horizontal ? Side.END : Side.BOTTOM;
+            }
+            if (marginSide != null) {
+                int currentMargin = getMargin(bean, marginSide);
+                int maxGrow = currentMargin;
+                if (delta > maxGrow) {
+                    clamped = Math.max(MIN_RESIZE_DP, Math.max(0, oldSizeDp) + maxGrow);
+                    delta = clamped - Math.max(0, oldSizeDp);
+                }
+                setMargin(bean, marginSide, currentMargin - delta);
+            }
+            return clamped;
+        }
+        Side first = horizontal ? Side.START : Side.TOP;
+        Side second = horizontal ? Side.END : Side.BOTTOM;
+        boolean hasFirst = hasSide(bean, first);
+        boolean hasSecond = hasSide(bean, second);
+        if (hasFirst != hasSecond) {
+            Side anchoredSide = resizeLeading && hasFirst ? first : (!resizeLeading && hasSecond ? second : null);
+            if (anchoredSide != null) {
+                int currentMargin = getMargin(bean, anchoredSide);
+                if (delta > currentMargin) {
+                    clamped = Math.max(MIN_RESIZE_DP, Math.max(0, oldSizeDp) + currentMargin);
+                    delta = clamped - Math.max(0, oldSizeDp);
+                }
+                setMargin(bean, anchoredSide, currentMargin - delta);
+            }
+        }
+        return clamped;
     }
 
     /**
@@ -296,9 +422,15 @@ public final class LayoutRelations {
         if (delta == 0) return;
         Side first = horizontal ? Side.START : Side.TOP;
         Side second = horizontal ? Side.END : Side.BOTTOM;
+        boolean constraint = isConstraint(bean.parentType);
+        if (!constraint && "true".equals(bean.parentAttributes.get(R + "centerInParent"))) {
+            // Split centerInParent into independent axes (matching RelativeDropHandler.preProcessAttribute).
+            bean.parentAttributes.remove(R + "centerInParent");
+            bean.parentAttributes.put(R + "centerHorizontal", "true");
+            bean.parentAttributes.put(R + "centerVertical", "true");
+        }
         boolean hasFirst = hasSide(bean, first);
         boolean hasSecond = hasSide(bean, second);
-        boolean constraint = isConstraint(bean.parentType);
         boolean centred = !constraint && "true".equals(bean.parentAttributes.get(horizontal ? R + "centerHorizontal" : R + "centerVertical"));
         if (constraint && hasFirst && hasSecond) {
             String biasKey = horizontal ? C + "Horizontal_bias" : C + "Vertical_bias";

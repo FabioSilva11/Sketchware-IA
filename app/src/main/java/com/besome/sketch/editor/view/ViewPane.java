@@ -146,6 +146,8 @@ public class ViewPane extends RelativeLayout {
     private LayoutRelationsOverlay relationsOverlay;
     /** Drop position (dp from the content edge) of a widget dragged over a RelativeLayout/ConstraintLayout. */
     private android.graphics.Point dropPoint;
+    private android.graphics.Point dropSizeDp;
+    private android.graphics.Point dropParentSizeDp;
     /** layout_gravity of a widget dragged over a FrameLayout, or -1. */
     private int dropGravity = -1;
     private ViewGroup dropGroup;
@@ -1132,9 +1134,14 @@ public class ViewPane extends RelativeLayout {
         if (shouldClearViewInfo) {
             viewInfo = null;
             dropPoint = null;
+            dropSizeDp = null;
+            dropParentSizeDp = null;
             dropGravity = -1;
             dropGroup = null;
-            if (relationsOverlay != null) relationsOverlay.setDropTarget(null, -1);
+            if (relationsOverlay != null) {
+                relationsOverlay.setDropTarget(null, -1);
+                relationsOverlay.clearGuides();
+            }
         }
     }
 
@@ -1168,13 +1175,6 @@ public class ViewPane extends RelativeLayout {
         if (relationsOverlay != null) relationsOverlay.setDropTarget(group, dropGravity);
     }
 
-    /** Thirds of a length: start, middle, end. */
-    private static int third(float position, int length, int start, int middle, int end) {
-        if (length <= 0) return start;
-        float fraction = position / length;
-        return fraction < 1f / 3f ? start : fraction > 2f / 3f ? end : middle;
-    }
-
     /**
      * In RelativeLayout and ConstraintLayout a widget lands where the finger is, so the drop preview
      * follows the finger and the position is kept for {@link #updateViewBeanProperties}. A FrameLayout
@@ -1182,6 +1182,8 @@ public class ViewPane extends RelativeLayout {
      */
     private void positionHighlight(ViewGroup group, int x, int y, int width, int height) {
         dropPoint = null;
+        dropSizeDp = null;
+        dropParentSizeDp = null;
         dropGravity = -1;
         dropGroup = group;
         boolean frame = group instanceof ItemFrameLayout;
@@ -1196,8 +1198,10 @@ public class ViewPane extends RelativeLayout {
         int contentWidth = group.getWidth() - group.getPaddingLeft() - group.getPaddingRight();
         int contentHeight = group.getHeight() - group.getPaddingTop() - group.getPaddingBottom();
         if (frame) {
-            int horizontal = third(localX - group.getPaddingLeft(), contentWidth, Gravity.LEFT, Gravity.CENTER_HORIZONTAL, Gravity.RIGHT);
-            int vertical = third(localY - group.getPaddingTop(), contentHeight, Gravity.TOP, Gravity.CENTER_VERTICAL, Gravity.BOTTOM);
+            int horizontal = LayoutRelationsOverlay.third(localX - group.getPaddingLeft(), contentWidth,
+                    Gravity.LEFT, Gravity.CENTER_HORIZONTAL, Gravity.RIGHT);
+            int vertical = LayoutRelationsOverlay.third(localY - group.getPaddingTop(), contentHeight,
+                    Gravity.TOP, Gravity.CENTER_VERTICAL, Gravity.BOTTOM);
             int gravity = horizontal | vertical;
             // top|left is where FrameLayout puts a child without layout_gravity.
 
@@ -1205,10 +1209,17 @@ public class ViewPane extends RelativeLayout {
             highlightedTextView.setLayoutParams(new FrameLayout.LayoutParams(width, height, gravity));
             return;
         }
+        int snapW = width > 0 ? width : Math.max(0, contentWidth);
+        int snapH = height > 0 ? height : Math.max(0, contentHeight);
         int left = width > 0 ? Math.round(localX - width / 2f) - group.getPaddingLeft() : 0;
         int top = height > 0 ? Math.round(localY - height / 2f) - group.getPaddingTop() : 0;
         left = Math.max(0, Math.min(left, Math.max(0, contentWidth - Math.max(width, 0))));
         top = Math.max(0, Math.min(top, Math.max(0, contentHeight - Math.max(height, 0))));
+        if (relationsOverlay != null && width > 0 && height > 0) {
+            android.graphics.Point snapped = relationsOverlay.snapDrop(group, null, left, top, snapW, snapH);
+            left = Math.max(0, Math.min(snapped.x, Math.max(0, contentWidth - snapW)));
+            top = Math.max(0, Math.min(snapped.y, Math.max(0, contentHeight - snapH)));
+        }
         ViewGroup.MarginLayoutParams params;
         if (group instanceof ItemConstraintLayout) {
             ConstraintLayout.LayoutParams constraintParams = new ConstraintLayout.LayoutParams(width, height);
@@ -1223,6 +1234,8 @@ public class ViewPane extends RelativeLayout {
         highlightedTextView.setLayoutParams(params);
         float density = getResources().getDisplayMetrics().density;
         dropPoint = new android.graphics.Point(Math.round(left / density), Math.round(top / density));
+        dropSizeDp = new android.graphics.Point(Math.round(snapW / density), Math.round(snapH / density));
+        dropParentSizeDp = new android.graphics.Point(Math.round(contentWidth / density), Math.round(contentHeight / density));
         dropGroup = group;
     }
 
@@ -1240,10 +1253,15 @@ public class ViewPane extends RelativeLayout {
             int freeX = Math.round((viewGroup.getWidth() - viewGroup.getPaddingLeft() - viewGroup.getPaddingRight() - existing.getWidth()) / density);
             int freeY = Math.round((viewGroup.getHeight() - viewGroup.getPaddingTop() - viewGroup.getPaddingBottom() - existing.getHeight()) / density);
             LayoutRelations.moveBy(viewBean, dropPoint.x - currentLeft, dropPoint.y - currentTop, currentLeft, currentTop, freeX, freeY);
+        } else if (dropSizeDp != null && dropParentSizeDp != null) {
+            LayoutRelations.placeAt(viewBean, dropPoint.x, dropPoint.y,
+                    dropSizeDp.x, dropSizeDp.y, dropParentSizeDp.x, dropParentSizeDp.y);
         } else {
             LayoutRelations.placeAt(viewBean, dropPoint.x, dropPoint.y);
         }
         dropPoint = null;
+        dropSizeDp = null;
+        dropParentSizeDp = null;
     }
 
     private ViewInfo getViewInfo(int x, int y) {

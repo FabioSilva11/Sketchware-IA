@@ -12,14 +12,14 @@
     <item
         android:id="@+id/design_option_menu_ai_generate_layout"
         android:icon="@drawable/ic_mtrl_code"
-        android:orderInCategory="120"
+        android:orderInCategory="111"
         android:title="@string/ai_layout_generator_menu_title"
         app:showAsAction="always" />
 
     <item
         android:id="@+id/design_actionbar_titleopen_drawer"
         android:icon="@drawable/selector_ic_more_tinted_24"
-        android:orderInCategory="110"
+        android:orderInCategory="120"
         android:title="Design Drawer"
         app:showAsAction="always" />
 

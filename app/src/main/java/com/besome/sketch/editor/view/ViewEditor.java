@@ -29,6 +29,7 @@ import com.besome.sketch.beans.ProjectFileBean;
 import com.besome.sketch.beans.ProjectResourceBean;
 import com.besome.sketch.beans.ViewBean;
 import com.besome.sketch.beans.WidgetCollectionBean;
+import com.besome.sketch.editor.view.item.ItemFrameLayout;
 import com.besome.sketch.editor.view.item.ItemHorizontalScrollView;
 import com.besome.sketch.editor.view.item.ItemVerticalScrollView;
 import com.besome.sketch.editor.view.palette.IconAdView;
@@ -266,7 +267,8 @@ public class ViewEditor extends RelativeLayout implements View.OnClickListener, 
 
     private boolean canFreeMove(View view) {
         return view instanceof ItemView item && item == selectedItem && !item.getFixed()
-                && LayoutRelations.supports(item.getBean()) && view.getParent() instanceof ViewGroup;
+                && (LayoutRelations.supports(item.getBean()) || view.getParent() instanceof ItemFrameLayout)
+                && view.getParent() instanceof ViewGroup;
     }
 
     /**
@@ -290,16 +292,44 @@ public class ViewEditor extends RelativeLayout implements View.OnClickListener, 
         view.setTranslationX(freeMoveBaseX);
         view.setTranslationY(freeMoveBaseY);
         viewPane.getRelationsOverlay().clearGuides();
+        viewPane.getRelationsOverlay().setDropTarget(null, -1);
         if (!(view instanceof ItemView item) || !(view.getParent() instanceof ViewGroup parent)) return;
         float density = getResources().getDisplayMetrics().density;
         int dx = Math.round(movedX / density);
         int dy = Math.round(movedY / density);
         if (dx == 0 && dy == 0) return;
+        if (parent instanceof ItemFrameLayout) {
+            int contentLeft = parent.getPaddingLeft();
+            int contentTop = parent.getPaddingTop();
+            int contentW = Math.max(1, parent.getWidth() - contentLeft - parent.getPaddingRight());
+            int contentH = Math.max(1, parent.getHeight() - contentTop - parent.getPaddingBottom());
+            float newLeftPx = view.getLeft() + movedX - contentLeft;
+            float newTopPx = view.getTop() + movedY - contentTop;
+            float newCenterX = newLeftPx + view.getWidth() / 2f;
+            float newCenterY = newTopPx + view.getHeight() / 2f;
+            int horizontal = LayoutRelationsOverlay.third(newCenterX, contentW,
+                    Gravity.LEFT, Gravity.CENTER_HORIZONTAL, Gravity.RIGHT);
+            int vertical = LayoutRelationsOverlay.third(newCenterY, contentH,
+                    Gravity.TOP, Gravity.CENTER_VERTICAL, Gravity.BOTTOM);
+            int gravity = horizontal | vertical;
+            int mLeft = snapFrameMarginDp(newLeftPx / density);
+            int mTop = snapFrameMarginDp(newTopPx / density);
+            int mRight = snapFrameMarginDp((contentW - (newLeftPx + view.getWidth())) / density);
+            int mBottom = snapFrameMarginDp((contentH - (newTopPx + view.getHeight())) / density);
+            applyRelationChange(item.getBean(),
+                    bean -> LayoutRelations.placeInFrame(bean, gravity, mLeft, mTop, mRight, mBottom));
+            return;
+        }
         int left = Math.round((view.getLeft() - parent.getPaddingLeft()) / density);
         int top = Math.round((view.getTop() - parent.getPaddingTop()) / density);
         int freeX = Math.round((parent.getWidth() - parent.getPaddingLeft() - parent.getPaddingRight() - view.getWidth()) / density);
         int freeY = Math.round((parent.getHeight() - parent.getPaddingTop() - parent.getPaddingBottom() - view.getHeight()) / density);
         applyRelationChange(item.getBean(), bean -> LayoutRelations.moveBy(bean, dx, dy, left, top, freeX, freeY));
+    }
+
+    private static int snapFrameMarginDp(float marginDp) {
+        int rounded = Math.max(0, Math.round(marginDp));
+        return rounded <= 8 ? 0 : rounded;
     }
 
     private void onSelectionChanged() {
@@ -454,6 +484,7 @@ public class ViewEditor extends RelativeLayout implements View.OnClickListener, 
                         view.setTranslationX(freeMoveBaseX);
                         view.setTranslationY(freeMoveBaseY);
                         viewPane.getRelationsOverlay().clearGuides();
+                        viewPane.getRelationsOverlay().setDropTarget(null, -1);
                     }
                     if (isDragged && currentTouchedView instanceof ItemView) {
                         // The widget was hidden while dragged; a cancelled drag leaves it where it was.

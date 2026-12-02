@@ -20,6 +20,7 @@ import android.view.ViewGroup;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.besome.sketch.beans.LayoutBean;
 import com.besome.sketch.beans.ViewBean;
 import com.besome.sketch.editor.view.item.ItemFrameLayout;
 
@@ -81,11 +82,53 @@ public class LayoutRelationsOverlay extends View {
 
     @Nullable
     private LayoutRelations.Side dragSide;
+    @Nullable
+    private ResizeHandle dragResize;
+    @Nullable
+    private RectF resizeStartRect;
+    @Nullable
+    private RectF resizePreview;
     private final PointF dragStart = new PointF();
     private final PointF dragPoint = new PointF();
     private boolean dragMoved;
     @Nullable
     private Target candidate;
+
+    private enum ResizeHandle {
+        LEFT_TOP(0f, 0f, true, true, true, true),
+        TOP(0.5f, 0f, false, true, false, true),
+        RIGHT_TOP(1f, 0f, false, true, true, true),
+        RIGHT(1f, 0.5f, false, false, true, false),
+        RIGHT_BOTTOM(1f, 1f, false, false, true, true),
+        BOTTOM(0.5f, 1f, false, false, false, true),
+        LEFT_BOTTOM(0f, 1f, true, false, true, true),
+        LEFT(0f, 0.5f, true, false, true, false);
+
+        final float fx;
+        final float fy;
+        final boolean resizesLeft;
+        final boolean resizesTop;
+        final boolean resizesWidth;
+        final boolean resizesHeight;
+
+        ResizeHandle(float fx, float fy, boolean resizesLeft, boolean resizesTop,
+                     boolean resizesWidth, boolean resizesHeight) {
+            this.fx = fx;
+            this.fy = fy;
+            this.resizesLeft = resizesLeft;
+            this.resizesTop = resizesTop;
+            this.resizesWidth = resizesWidth;
+            this.resizesHeight = resizesHeight;
+        }
+
+        PointF point(RectF r) {
+            return new PointF(r.left + r.width() * fx, r.top + r.height() * fy);
+        }
+    }
+
+    private static final ResizeHandle[] CORNER_RESIZE_HANDLES = {
+            ResizeHandle.LEFT_TOP, ResizeHandle.RIGHT_TOP, ResizeHandle.RIGHT_BOTTOM, ResizeHandle.LEFT_BOTTOM
+    };
 
     // Drop target while a widget is dragged
 
@@ -228,6 +271,18 @@ public class LayoutRelationsOverlay extends View {
         if (item == null) return null;
         ViewBean bean = item.getBean();
         return LayoutRelations.supports(bean) ? bean : null;
+    }
+
+    @Nullable
+    private ViewBean selectedResizableBean() {
+        ItemView item = selected;
+        if (item == null) return null;
+        ViewBean bean = item.getBean();
+        return LayoutRelations.supportsResize(bean) ? bean : null;
+    }
+
+    private static ResizeHandle[] resizeHandlesFor(ViewBean bean) {
+        return LayoutRelations.isFrame(bean.parentType) ? ResizeHandle.values() : CORNER_RESIZE_HANDLES;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -460,9 +515,38 @@ public class LayoutRelationsOverlay extends View {
         return screenDp(5f);
     }
 
+    private float resizeHalfSize() {
+        return screenDp(4f);
+    }
+
     private void drawHandles(Canvas canvas) {
+        if (!guides.isEmpty()) return;
+        if (dragResize != null && resizePreview != null) {
+            drawResizePreview(canvas, resizePreview);
+            return;
+        }
+        ViewBean resizable = selectedResizableBean();
+        if (resizable != null && dragSide == null) {
+            RectF rect = rectOf((View) selected);
+            if (rect != null) {
+                linePaint.setPathEffect(null);
+                linePaint.setColor(0x881E88E5);
+                linePaint.setStrokeWidth(screenDp(1f));
+                canvas.drawRect(rect, linePaint);
+                float half = resizeHalfSize();
+                for (ResizeHandle handle : resizeHandlesFor(resizable)) {
+                    PointF p = handle.point(rect);
+                    fillPaint.setStyle(Paint.Style.FILL);
+                    fillPaint.setColor(0xFFFFFFFF);
+                    canvas.drawRect(p.x - half, p.y - half, p.x + half, p.y + half, fillPaint);
+                    linePaint.setColor(RELATION_COLOR);
+                    linePaint.setStrokeWidth(screenDp(1.5f));
+                    canvas.drawRect(p.x - half, p.y - half, p.x + half, p.y + half, linePaint);
+                }
+            }
+        }
         ViewBean bean = selectedBean();
-        if (bean == null || !guides.isEmpty()) return;
+        if (bean == null) return;
         RectF rect = rectOf((View) selected);
         if (rect == null) return;
         float radius = handleRadius();
@@ -477,6 +561,32 @@ public class LayoutRelationsOverlay extends View {
             linePaint.setStrokeWidth(screenDp(1.5f));
             canvas.drawCircle(point.x, point.y, radius, linePaint);
         }
+    }
+
+    private void drawResizePreview(Canvas canvas, RectF rect) {
+        linePaint.setPathEffect(new DashPathEffect(new float[]{screenDp(5), screenDp(3)}, 0));
+        linePaint.setColor(RELATION_COLOR);
+        linePaint.setStrokeWidth(screenDp(1.8f));
+        canvas.drawRect(rect, linePaint);
+        linePaint.setPathEffect(null);
+        int wDp = Math.max(LayoutRelations.MIN_RESIZE_DP, Math.round(rect.width() / density));
+        int hDp = Math.max(LayoutRelations.MIN_RESIZE_DP, Math.round(rect.height() / density));
+        String badge = wDp + " × " + hDp + " dp";
+        labelPaint.setTextSize(screenDp(11f));
+        float textW = labelPaint.measureText(badge);
+        float padX = screenDp(6f);
+        float padY = screenDp(3f);
+        float boxW = textW + padX * 2f;
+        float boxH = screenDp(16f) + padY;
+        float cx = Math.max(boxW / 2f + screenDp(4f), Math.min(getWidth() - boxW / 2f - screenDp(4f), rect.centerX()));
+        float top = rect.top - boxH - screenDp(6f);
+        if (top < screenDp(4f)) top = rect.bottom + screenDp(6f);
+        RectF bg = new RectF(cx - boxW / 2f, top, cx + boxW / 2f, top + boxH);
+        fillPaint.setStyle(Paint.Style.FILL);
+        fillPaint.setColor(0xDD1E88E5);
+        canvas.drawRoundRect(bg, screenDp(4f), screenDp(4f), fillPaint);
+        labelPaint.setColor(0xFFFFFFFF);
+        canvas.drawText(badge, bg.left + padX, bg.bottom - padY - screenDp(2f), labelPaint);
     }
 
     /**
@@ -602,35 +712,95 @@ public class LayoutRelationsOverlay extends View {
     // Alignment guides
 
 
+    /** Thirds of a length: start, middle, end. */
+    public static int third(float position, float length, int start, int middle, int end) {
+        if (length <= 0) return start;
+        float fraction = position / length;
+        return fraction < 1f / 3f ? start : fraction > 2f / 3f ? end : middle;
+    }
+
+    /** Computes the 9-zone FrameLayout gravity at {@code (overlayX, overlayY)} inside {@code frame}. */
+    public int frameGravityAt(@NonNull ViewGroup frame, float overlayX, float overlayY) {
+        RectF content = contentRectOf(frame);
+        if (content == null) return LayoutBean.GRAVITY_NONE;
+        int horizontal = third(overlayX - content.left, content.width(),
+                Gravity.LEFT, Gravity.CENTER_HORIZONTAL, Gravity.RIGHT);
+        int vertical = third(overlayY - content.top, content.height(),
+                Gravity.TOP, Gravity.CENTER_VERTICAL, Gravity.BOTTOM);
+        int gravity = horizontal | vertical;
+        return gravity == (Gravity.LEFT | Gravity.TOP) ? LayoutBean.GRAVITY_NONE : gravity;
+    }
+
     /**
      * Snaps a widget being moved by ({@code dx}, {@code dy}) pane pixels to the nearest edge or centre
-     * of its parent and siblings, records the guides to draw and returns the snapped offset. Guides
-     * only span the widget and what it aligns to.
+     * of its parent and siblings, records the guides to draw and returns the snapped offset. For a
+     * FrameLayout child, highlights the 9-zone gravity target as the widget moves.
      */
     @NonNull
     public PointF snapMove(@NonNull View moving, float dx, float dy) {
         guides.clear();
         RectF rect = rectOf(moving);
-        RectF parent = moving.getParent() instanceof View parentView ? contentRectOf(parentView) : null;
-        if (rect == null || parent == null) {
+        if (rect == null) {
             invalidate();
             return new PointF(dx, dy);
         }
         RectF moved = new RectF(rect);
         moved.offset(dx, dy);
+        if (moving.getParent() instanceof ItemFrameLayout frameParent) {
+            setDropTarget(frameParent, frameGravityAt(frameParent, moved.centerX(), moved.centerY()));
+            // Keep overlay in "moving" state so resize handles stay hidden while dragging.
+            guides.add(new float[]{0, 0, 0, 0});
+            invalidate();
+            return new PointF(dx, dy);
+        }
+        if (!(moving.getParent() instanceof ViewGroup parent)) {
+            invalidate();
+            return new PointF(dx, dy);
+        }
+        PointF snapped = snapRect(parent, moving, moved);
+        if (guides.isEmpty()) {
+            // Keep the overlay in "moving" state so the anchors stay hidden while the finger moves.
+            guides.add(new float[]{0, 0, 0, 0});
+        }
+        invalidate();
+        return new PointF(dx + snapped.x, dy + snapped.y);
+    }
+
+    /**
+     * Snaps a drop preview rectangle at {@code (left, top)} inside {@code parent} (in parent content
+     * coordinates) to parent/sibling edges and centres, drawing guides on the overlay.
+     */
+    @NonNull
+    public android.graphics.Point snapDrop(@NonNull ViewGroup parent, @Nullable View ignoreChild,
+                                           int left, int top, int width, int height) {
+        guides.clear();
+        RectF content = contentRectOf(parent);
+        if (content == null || width <= 0 || height <= 0) {
+            invalidate();
+            return new android.graphics.Point(left, top);
+        }
+        RectF box = new RectF(content.left + left, content.top + top,
+                content.left + left + width, content.top + top + height);
+        PointF snapped = snapRect(parent, ignoreChild, box);
+        invalidate();
+        return new android.graphics.Point(Math.round(left + snapped.x), Math.round(top + snapped.y));
+    }
+
+    @NonNull
+    private PointF snapRect(@NonNull ViewGroup parentView, @Nullable View ignoreChild, @NonNull RectF moved) {
+        RectF parent = contentRectOf(parentView);
+        if (parent == null) return new PointF(0, 0);
         float threshold = screenDp(6f);
         List<RectF> references = new ArrayList<>();
         references.add(parent);
-        if (moving.getParent() instanceof ViewGroup group) {
-            for (int i = 0; i < group.getChildCount(); i++) {
-                View child = group.getChildAt(i);
-                if (child == moving || !(child instanceof ItemView)) continue;
-                RectF sibling = rectOf(child);
-                if (sibling != null) references.add(sibling);
+        for (int i = 0; i < parentView.getChildCount(); i++) {
+            View child = parentView.getChildAt(i);
+            if (child == ignoreChild || !(child instanceof ItemView) || child.getTag() == null) {
+                continue;
             }
+            RectF sibling = rectOf(child);
+            if (sibling != null) references.add(sibling);
         }
-        // Horizontal: left, centre and right of the widget against those of every reference.
-
         float bestX = threshold + 1;
         float snapX = 0;
         RectF guideX = null;
@@ -667,27 +837,15 @@ public class LayoutRelationsOverlay extends View {
                 }
             }
         }
-        if (guideX != null) {
-            moved.offset(snapX, 0);
-            dx += snapX;
-        }
-        if (guideY != null) {
-            moved.offset(0, snapY);
-            dy += snapY;
-        }
+        if (guideX != null) moved.offset(snapX, 0);
+        if (guideY != null) moved.offset(0, snapY);
         if (guideX != null) {
             guides.add(new float[]{lineX, Math.min(moved.top, guideX.top), lineX, Math.max(moved.bottom, guideX.bottom)});
         }
         if (guideY != null) {
             guides.add(new float[]{Math.min(moved.left, guideY.left), lineY, Math.max(moved.right, guideY.right), lineY});
         }
-        if (guides.isEmpty()) {
-            // Keep the overlay in "moving" state so the anchors stay hidden while the finger moves.
-
-            guides.add(new float[]{0, 0, 0, 0});
-        }
-        invalidate();
-        return new PointF(dx, dy);
+        return new PointF(guideX != null ? snapX : 0f, guideY != null ? snapY : 0f);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -763,18 +921,63 @@ public class LayoutRelationsOverlay extends View {
         return new Target(LayoutRelations.PARENT, side, content);
     }
 
+    @Nullable
+    private ResizeHandle hitResizeHandle(float x, float y) {
+        ViewBean bean = selectedResizableBean();
+        if (bean == null || dropTarget != null) return null;
+        RectF rect = rectOf((View) selected);
+        if (rect == null) return null;
+        boolean inside = rect.contains(x, y);
+        float tolerance = inside ? resizeHalfSize() + screenDp(6f) : screenDp(14f);
+        ResizeHandle best = null;
+        float bestDistance = Float.MAX_VALUE;
+        for (ResizeHandle handle : resizeHandlesFor(bean)) {
+            PointF p = handle.point(rect);
+            float distance = (float) Math.hypot(p.x - x, p.y - y);
+            if (distance < tolerance && distance < bestDistance) {
+                best = handle;
+                bestDistance = distance;
+            }
+        }
+        return best;
+    }
+
+    private float distanceToHandle(LayoutRelations.Side side, float x, float y) {
+        RectF rect = rectOf((View) selected);
+        if (rect == null) return Float.MAX_VALUE;
+        PointF point = anchorPoint(rect, side);
+        return (float) Math.hypot(point.x - x, point.y - y);
+    }
+
+    private float distanceToResize(ResizeHandle handle, float x, float y) {
+        RectF rect = rectOf((View) selected);
+        if (rect == null) return Float.MAX_VALUE;
+        PointF point = handle.point(rect);
+        return (float) Math.hypot(point.x - x, point.y - y);
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN -> {
                 LayoutRelations.Side side = hitHandle(event.getX(), event.getY());
-                // Not on an anchor: let the widgets below get the touch.
-
-                if (side == null) return false;
+                ResizeHandle resize = hitResizeHandle(event.getX(), event.getY());
+                if (side != null && resize != null) {
+                    if (distanceToResize(resize, event.getX(), event.getY())
+                            <= distanceToHandle(side, event.getX(), event.getY())) {
+                        side = null;
+                    } else {
+                        resize = null;
+                    }
+                }
+                if (side == null && resize == null) return false;
                 dragSide = side;
+                dragResize = resize;
                 dragMoved = false;
                 candidate = null;
+                resizeStartRect = resize != null ? rectOf((View) selected) : null;
+                resizePreview = resizeStartRect != null ? new RectF(resizeStartRect) : null;
                 dragStart.set(event.getX(), event.getY());
                 dragPoint.set(event.getX(), event.getY());
                 if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
@@ -782,17 +985,41 @@ public class LayoutRelationsOverlay extends View {
                 return true;
             }
             case MotionEvent.ACTION_MOVE -> {
-                if (dragSide == null) return false;
+                if (dragSide == null && dragResize == null) return false;
                 dragPoint.set(event.getX(), event.getY());
                 if (!dragMoved && Math.hypot(dragPoint.x - dragStart.x, dragPoint.y - dragStart.y) > touchSlop / Math.max(0.1f, pane.getScaleX())) {
                     dragMoved = true;
                 }
-                if (dragMoved) candidate = findTarget(dragPoint.x, dragPoint.y);
+                if (dragResize != null && resizeStartRect != null && dragMoved) {
+                    updateResizePreview(dragPoint.x - dragStart.x, dragPoint.y - dragStart.y);
+                } else if (dragSide != null && dragMoved) {
+                    candidate = findTarget(dragPoint.x, dragPoint.y);
+                }
                 invalidate();
                 return true;
             }
             case MotionEvent.ACTION_UP -> {
-                if (dragSide == null) return false;
+                if (dragSide == null && dragResize == null) return false;
+                if (dragResize != null) {
+                    ResizeHandle handle = dragResize;
+                    RectF startRect = resizeStartRect;
+                    RectF finalRect = resizePreview;
+                    boolean moved = dragMoved;
+                    resetDrag();
+                    ViewBean bean = selectedResizableBean();
+                    if (moved && bean != null && callback != null && startRect != null && finalRect != null) {
+                        int oldW = Math.max(1, Math.round(startRect.width() / density));
+                        int oldH = Math.max(1, Math.round(startRect.height() / density));
+                        int newW = Math.max(LayoutRelations.MIN_RESIZE_DP, Math.round(finalRect.width() / density));
+                        int newH = Math.max(LayoutRelations.MIN_RESIZE_DP, Math.round(finalRect.height() / density));
+                        callback.applyRelationChange(bean, b -> LayoutRelations.resizeBy(
+                                b, oldW, oldH, newW, newH,
+                                handle.resizesLeft, handle.resizesTop,
+                                handle.resizesWidth, handle.resizesHeight));
+                    }
+                    invalidate();
+                    return true;
+                }
                 LayoutRelations.Side side = dragSide;
                 Target target = candidate;
                 boolean moved = dragMoved;
@@ -827,13 +1054,34 @@ public class LayoutRelationsOverlay extends View {
                 return true;
             }
             case MotionEvent.ACTION_CANCEL -> {
-                if (dragSide == null) return false;
+                if (dragSide == null && dragResize == null) return false;
                 resetDrag();
                 invalidate();
                 return true;
             }
         }
-        return dragSide != null;
+        return dragSide != null || dragResize != null;
+    }
+
+    private void updateResizePreview(float dx, float dy) {
+        if (dragResize == null || resizeStartRect == null) return;
+        float minPx = LayoutRelations.MIN_RESIZE_DP * density;
+        RectF next = new RectF(resizeStartRect);
+        if (dragResize.resizesWidth) {
+            if (dragResize.resizesLeft) {
+                next.left = Math.min(resizeStartRect.right - minPx, resizeStartRect.left + dx);
+            } else {
+                next.right = Math.max(resizeStartRect.left + minPx, resizeStartRect.right + dx);
+            }
+        }
+        if (dragResize.resizesHeight) {
+            if (dragResize.resizesTop) {
+                next.top = Math.min(resizeStartRect.bottom - minPx, resizeStartRect.top + dy);
+            } else {
+                next.bottom = Math.max(resizeStartRect.top + minPx, resizeStartRect.bottom + dy);
+            }
+        }
+        resizePreview = next;
     }
 
     /**
@@ -878,6 +1126,9 @@ public class LayoutRelationsOverlay extends View {
 
     private void resetDrag() {
         dragSide = null;
+        dragResize = null;
+        resizeStartRect = null;
+        resizePreview = null;
         dragMoved = false;
         candidate = null;
     }
