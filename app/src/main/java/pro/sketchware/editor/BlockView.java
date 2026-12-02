@@ -769,11 +769,11 @@ public class BlockView extends BlockCanvasView {
          }
 
          this.setSpec(this.T);
-         var3 = (byte)var11.getColor();
+         int blockColor = var11.getColor();
          int var10 = var11.getPaletteColor();
          if (!this.U.equals("definedFunc") && !this.U.equals("getVar") && !this.U.equals("getResStr") && !this.U.equals("getArg")) {
-            if (var3 != 0) {
-               super.e = var3;
+            if (blockColor != 0) {
+               super.e = blockColor;
                return;
             }
 
