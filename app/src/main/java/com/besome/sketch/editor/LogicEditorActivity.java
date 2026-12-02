@@ -244,19 +244,26 @@ public class LogicEditorActivity extends BaseAppCompatActivity implements View.O
                         runOnUiThread(() -> block.b(nextBlock));
                     }
                     for (int i = 0; i < next2.parameters.size(); i++) {
+                        if (i >= block.V.size()) break;
                         String parameter = next2.parameters.get(i);
                         if (parameter != null && !parameter.isEmpty()) {
                             if (parameter.charAt(0) == '@') {
                                 BlockView parameterBlock = blockIdsAndBlocks.get(Integer.valueOf(parameter.substring(1)));
                                 if (parameterBlock != null) {
                                     int finalI = i;
-                                    runOnUiThread(() -> block.a((BlockCanvasView) block.V.get(finalI), parameterBlock));
+                                    runOnUiThread(() -> {
+                                        if (block.V.get(finalI) instanceof BlockCanvasView argView) {
+                                            block.a(argView, parameterBlock);
+                                        }
+                                    });
                                 }
                             } else {
                                 int finalI = i;
                                 runOnUiThread(() -> {
-                                    ((BlockMenuItem) block.V.get(finalI)).setArgValue(parameter);
-                                    block.m();
+                                    if (block.V.get(finalI) instanceof BlockMenuItem argMenu) {
+                                        argMenu.setArgValue(parameter);
+                                        block.m();
+                                    }
                                 });
                             }
                         }
@@ -840,14 +847,15 @@ public class LogicEditorActivity extends BaseAppCompatActivity implements View.O
             block.ha = -1;
 
             for (int i = 0; i < blockBean.parameters.size(); i++) {
+                if (i >= block.V.size()) break;
                 String parameter = blockBean.parameters.get(i);
                 if (parameter != null) {
                     if (!parameter.isEmpty() && parameter.charAt(0) == '@') {
                         int blockId = Integer.parseInt(parameter.substring(1));
                         if (blockId > 0) {
                             BlockView parameterBlock = o.a(blockId);
-                            if (parameterBlock != null) {
-                                block.a((BlockCanvasView) block.V.get(i), parameterBlock);
+                            if (parameterBlock != null && block.V.get(i) instanceof BlockCanvasView argView) {
+                                block.a(argView, parameterBlock);
                             }
                         }
                     } else {

@@ -23,6 +23,9 @@ import com.android.sdklib.build.DuplicateFileException;
 import com.android.sdklib.build.SealedApkException;
 import com.github.megatronking.stringfog.plugin.StringFogClassInjector;
 import com.github.megatronking.stringfog.plugin.StringFogMappingPrinter;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.iyxan23.zipalignjava.InvalidZipException;
 import com.iyxan23.zipalignjava.ZipAlign;
 
@@ -41,13 +44,19 @@ import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 import mod.agus.jcoderz.dex.Dex;
 import mod.agus.jcoderz.dex.FieldId;
@@ -1014,7 +1023,98 @@ public class ProjectBuilder {
         sb.append("\n");
         sb.append("-keep class ").append(workspace.packageName).append(".R { *; }").append('\n');
         sb.append(ANDROIDX_STARTUP_RULES);
+        appendFullModeKeepRules(sb);
         return sb.toString();
+    }
+
+    private static final Pattern LIBRARY_VERSION_PATTERN = Pattern.compile("-(?:v)?\\d+\\..*$");
+
+    /** Matches a local library to the built-in it replaces even when version names differ. */
+    private static String libraryBaseName(String name) {
+        Matcher matcher = LIBRARY_VERSION_PATTERN.matcher(name);
+        return matcher.find() ? name.substring(0, matcher.start()) : name;
+    }
+
+    private static boolean matchesExcludedPackage(String className, Set<String> excludedPackages) {
+        for (String pkg : excludedPackages) {
+            if (className.startsWith(pkg + ".")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Full Mode libraries replacing an excluded built-in are the only copy of those classes, so
+     * they are kept intact. Other Full Mode libraries remain free to shrink.
+     */
+    private void appendFullModeKeepRules(StringBuilder rules) {
+        LinkedHashSet<String> excludedPackages = new LinkedHashSet<>();
+        LinkedHashSet<String> excludedNames = new LinkedHashSet<>();
+        String configPath = FileUtil.getExternalStorageDir() + "/.sketchware/data/"
+                + workspace.sc_id + "/excluded_library";
+        if (FileUtil.isExistFile(configPath)) {
+            try {
+                JsonObject config = JsonParser.parseString(FileUtil.readFile(configPath)).getAsJsonObject();
+                if (config.has("first") && config.get("first").getAsBoolean() && config.has("second")) {
+                    for (JsonElement element : config.getAsJsonArray("second")) {
+                        String name = element.getAsString();
+                        excludedNames.add(libraryBaseName(name));
+                        for (BuiltInLibraries.BuiltInLibrary library : BuiltInLibraries.KNOWN_BUILT_IN_LIBRARIES) {
+                            if (library.getName().equals(name)) {
+                                library.getPackageName().ifPresent(pkg -> {
+                                    if (!pkg.isEmpty()) excludedPackages.add(pkg);
+                                });
+                                break;
+                            }
+                        }
+                    }
+                }
+            } catch (RuntimeException e) {
+                LogUtil.e(TAG, "Could not read excluded built-in libraries", e);
+            }
+        }
+
+        if (excludedPackages.isEmpty() && excludedNames.isEmpty()) return;
+
+        LinkedHashSet<String> kept = new LinkedHashSet<>();
+        for (HashMap<String, Object> library : mll.list) {
+            Object name = library.get("name");
+            if (name == null || !proguard.libIsProguardFMEnabled(name.toString())) continue;
+            boolean replacesBuiltIn = excludedNames.contains(libraryBaseName(name.toString()));
+            Object packageName = library.get("packageName");
+            if (packageName instanceof String pkg && !pkg.isEmpty()) {
+                if (replacesBuiltIn || excludedPackages.contains(pkg)) kept.add(pkg + ".**");
+                continue;
+            }
+            Object jarPath = library.get("jarPath");
+            if (!(jarPath instanceof String path)) continue;
+            ArrayList<String> jarClasses = new ArrayList<>();
+            boolean replacesExcluded = false;
+            try (ZipFile jar = new ZipFile(path)) {
+                Enumeration<? extends ZipEntry> entries = jar.entries();
+                while (entries.hasMoreElements()) {
+                    String entry = entries.nextElement().getName();
+                    if (entry.endsWith(".class")) {
+                        String className = entry.substring(0, entry.length() - 6).replace('/', '.');
+                        jarClasses.add(className);
+                        if (!replacesExcluded && matchesExcludedPackage(className, excludedPackages)) {
+                            replacesExcluded = true;
+                        }
+                    }
+                }
+            } catch (IOException | RuntimeException e) {
+                LogUtil.e(TAG, "Could not scan " + path + " for Full Mode classes", e);
+            }
+            if (replacesBuiltIn || replacesExcluded) {
+                kept.addAll(jarClasses);
+            }
+        }
+
+        LogUtil.d(TAG, "Full Mode: keeping " + kept.size() + " excluded built-in class(es)");
+        for (String className : kept) {
+            rules.append("-keep class ").append(className).append(" { *; }\n");
+        }
     }
 
     public void runR8() throws IOException {
