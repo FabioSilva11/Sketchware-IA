@@ -3457,6 +3457,22 @@ Please try again later"</string>
     <string name="template_format_sketchware">Sketchware · Blocos visuais</string>
     <string name="template_unlock_message">%1$s\n\nAssista ao vídeo até o fim para liberar este modelo. Sua cópia editável aparecerá em Projetos.</string>
     <string name="template_watch_video">Assistir ao vídeo</string>
+    <string name="store_title">Modelos</string>
+    <string name="store_subtitle">Escolha um projeto pronto para personalizar</string>
+    <string name="store_tab_sketchware">Sketchware</string>
+    <string name="store_tab_studio">Android Studio</string>
+    <string name="store_models_count_one">%1$d modelo</string>
+    <string name="store_models_count_many">%1$d modelos</string>
+    <string name="store_empty_category">Nenhum modelo disponível nesta categoria.</string>
+    <string name="store_empty_search">Nenhum modelo encontrado para esta busca.</string>
+    <string name="store_load_error">Não foi possível carregar os modelos.</string>
+    <string name="template_badge_sketchware">Sketchware</string>
+    <string name="template_badge_studio">Android Studio</string>
+    <string name="template_format_tag_swb">Blocos · .swb</string>
+    <string name="template_format_tag_zip">Java &amp; XML · .zip</string>
+    <string name="template_action_use">Usar</string>
+    <string name="template_desc_sketchware_default">Projeto editável com telas e lógica em blocos visuais</string>
+    <string name="template_desc_studio_default">Projeto completo em Java e XML pronto para compilar</string>
 
     <!-- Game Engine 2D -->
     <string name="game_engine_tab_scene">Cena &amp; UI</string>
