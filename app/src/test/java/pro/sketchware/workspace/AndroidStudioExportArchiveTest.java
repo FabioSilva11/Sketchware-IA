@@ -62,6 +62,23 @@ public class AndroidStudioExportArchiveTest {
     }
 
     @Test
+    public void failedReplacementPreservesExistingDirectoryAndRemovesStagingFile() throws IOException {
+        Path root = temp.newFolder("generated").toPath();
+        Files.writeString(root.resolve("settings.gradle"), "rootProject.name = 'demo'");
+        Path output = temp.newFolder("app.zip").toPath();
+        Path marker = output.resolve("keep.txt");
+        Files.writeString(marker, "keep original contents");
+
+        assertThrows(IOException.class, () ->
+                AndroidStudioExportArchive.write(root, output, Set.of()));
+
+        assertEquals("keep original contents", Files.readString(marker));
+        try (Stream<Path> paths = Files.list(output.getParent())) {
+            assertEquals(2L, paths.count());
+        }
+    }
+
+    @Test
     public void successfulExportReplacesZipWithPortableEntriesAndExactExclusions() throws IOException {
         Path output = temp.newFile("app.zip").toPath();
         Files.writeString(output, "old export");
