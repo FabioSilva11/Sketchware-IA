@@ -22,25 +22,19 @@ import pro.sketchware.databinding.PaletteSelectorItemBinding;
 
 public class PaletteSelectorAdapter extends RecyclerView.Adapter<PaletteSelectorAdapter.PaletteSelectorViewHolder> {
 
-    private final PaletteSelector paletteSelector;
     private final List<paletteSelectorRecord> paletteList = new ArrayList<>();
     private final Context context;
     private final SizeChangeListener onBlockCategorySelectListener;
     private int selectedPosition = -1;
 
     public PaletteSelectorAdapter(PaletteSelector paletteSelector, SizeChangeListener onBlockCategorySelectListener) {
-        this.paletteSelector = paletteSelector;
         context = paletteSelector.getContext();
         this.onBlockCategorySelectListener = onBlockCategorySelectListener;
     }
 
     public void setPalettes(List<paletteSelectorRecord> list) {
         paletteList.clear();
-        for (paletteSelectorRecord palette : list) {
-            if (paletteSelector.matchesSearch(palette.text())) {
-                paletteList.add(palette);
-            }
-        }
+        paletteList.addAll(list);
         if (!paletteList.isEmpty() && selectedPosition < 0) {
             selectedPosition = 0;
         }

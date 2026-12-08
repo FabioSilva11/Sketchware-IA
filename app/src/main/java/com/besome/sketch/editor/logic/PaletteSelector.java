@@ -7,7 +7,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.util.AttributeSet;
+import android.view.View;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -55,7 +57,7 @@ public class PaletteSelector extends RecyclerView {
 
     private String searchValue = "";
     private PaletteSelectorAdapter paletteAdapter;
-    private List<paletteSelectorRecord> allPalettes;
+    private final List<paletteSelectorRecord> allPalettes = new ArrayList<>();
     private List<paletteSelectorRecord> customPalettes;
 
     public PaletteSelector(Context context, AttributeSet attrs) {
@@ -90,32 +92,28 @@ public class PaletteSelector extends RecyclerView {
     }
 
     private void initializePalettes() {
-        allPalettes = new ArrayList<>();
-
+        allPalettes.clear();
         if (customPalettes != null) {
-            for (int i = 0; i < customPalettes.size(); i++) {
-                var palette = customPalettes.get(i);
-                if (matchesSearch(palette.text())) {
-                    allPalettes.add(palette);
-                }
+            allPalettes.addAll(customPalettes);
+        } else {
+            for (int i = 0; i < MainCategoriesNames.length; i++) {
+                allPalettes.add(new paletteSelectorRecord(MainCategoriesIds[i], MainCategoriesNames[i], MainCategoriesColors[i]));
             }
-            paletteAdapter.setPalettes(allPalettes);
-            if (paletteAdapter.getItemCount() > 0) {
-                paletteAdapter.selectPosition(0);
-            }
-            return;
+
+            new mod.agus.jcoderz.editor.manage.block.palette.PaletteSelector()
+                    .getPaletteSelector()
+                    .forEach(this::addDynamicPalette);
         }
+        showMatches();
+    }
 
-        for (int i = 0; i < MainCategoriesNames.length; i++) {
-            allPalettes.add(new paletteSelectorRecord(MainCategoriesIds[i], MainCategoriesNames[i], MainCategoriesColors[i]));
-        }
+    private List<paletteSelectorRecord> matchingPalettes(String query) {
+        // Validation and rendering both search the complete catalog, never the previous results.
+        return PaletteSearch.filter(allPalettes, query, paletteSelectorRecord::text);
+    }
 
-        new mod.agus.jcoderz.editor.manage.block.palette.PaletteSelector()
-                .getPaletteSelector()
-                .forEach(this::addDynamicPalette);
-
-        paletteAdapter.setPalettes(allPalettes);
-
+    private void showMatches() {
+        paletteAdapter.setPalettes(matchingPalettes(searchValue));
         if (paletteAdapter.getItemCount() > 0) {
             paletteAdapter.selectPosition(0);
         }
@@ -127,15 +125,9 @@ public class PaletteSelector extends RecyclerView {
 
     private void addDynamicPalette(HashMap<String, Object> paletteMap) {
         String text = Objects.requireNonNull(paletteMap.get("text")).toString();
-        if (matchesSearch(text)) {
-            int index = Integer.parseInt(Objects.requireNonNull(paletteMap.get("index")).toString());
-            int color = Integer.parseInt(Objects.requireNonNull(paletteMap.get("color")).toString());
-            allPalettes.add(new paletteSelectorRecord(index, text, color));
-        }
-    }
-
-    public boolean matchesSearch(String title) {
-        return searchValue.isEmpty() || title.toLowerCase().contains(searchValue.toLowerCase());
+        int index = Integer.parseInt(Objects.requireNonNull(paletteMap.get("index")).toString());
+        int color = Integer.parseInt(Objects.requireNonNull(paletteMap.get("color")).toString());
+        allPalettes.add(new paletteSelectorRecord(index, text, color));
     }
 
     public void showSearchDialog() {
@@ -143,42 +135,30 @@ public class PaletteSelector extends RecyclerView {
         PalettesSearchDialogBinding binding = PalettesSearchDialogBinding.inflate(((Activity) context).getLayoutInflater());
 
         dialog.setTitle(Helper.getResString(R.string.search_in_palettes_dialog_title));
-        dialog.setPositiveButton(Helper.getResString(R.string.search), (v1, which) -> {
-            if (binding.textInputLayoutSearch.getError() == null) {
-                startSearch(v1, Helper.getText(binding.edittextSearchValue).trim());
-            }
-            v1.dismiss();
-        });
-        dialog.setNegativeButton(Helper.getResString(R.string.cancel), (v1, which) -> v1.dismiss());
+        dialog.setPositiveButton(Helper.getResString(R.string.search), (v1, which) ->
+                startSearch(Helper.getText(binding.edittextSearchValue).trim()));
+        dialog.setNegativeButton(Helper.getResString(R.string.cancel), null);
         if (!searchValue.isEmpty()) {
-            dialog.setNeutralButton(Helper.getResString(R.string.restore), (v1, which) -> startSearch(v1, ""));
+            dialog.setNeutralButton(Helper.getResString(R.string.restore), (v1, which) -> startSearch(""));
         }
         dialog.setView(binding.getRoot());
         binding.edittextSearchValue.setText(searchValue);
-        binding.edittextSearchValue.addTextChangedListener(new SimpleTextWatcher(s -> validateSearch(s.toString(), binding.textInputLayoutSearch)));
-        dialog.show();
+        AlertDialog alert = dialog.show();
+        View searchButton = alert.getButton(DialogInterface.BUTTON_POSITIVE);
+        binding.edittextSearchValue.addTextChangedListener(new SimpleTextWatcher(s ->
+                searchButton.setEnabled(validateSearch(s.toString(), binding.textInputLayoutSearch))));
+        searchButton.setEnabled(validateSearch(searchValue, binding.textInputLayoutSearch));
     }
 
-    private boolean canSearch(String query) {
-        String trimmedQuery = query.trim().toLowerCase();
-        return allPalettes.stream().anyMatch(palette -> {
-            String title = palette.text().toLowerCase();
-            return title.contains(trimmedQuery);
-        });
+    private boolean validateSearch(String query, TextInputLayout layout) {
+        boolean valid = query.trim().isEmpty() || !matchingPalettes(query).isEmpty();
+        layout.setError(valid ? null : Helper.getResString(R.string.search_error_message));
+        return valid;
     }
 
-    private void validateSearch(String query, TextInputLayout layout) {
-        layout.setError(canSearch(query) ? null : Helper.getResString(R.string.search_error_message));
-    }
-
-    private void startSearch(DialogInterface dialog, String query) {
+    private void startSearch(String query) {
         searchValue = query;
-        Executors.newSingleThreadExecutor().execute(() ->
-                new Handler(Looper.getMainLooper()).post(() -> {
-                    initializePalettes();
-                    dialog.dismiss();
-                })
-        );
+        showMatches();
     }
 
     public void setOnBlockCategorySelectListener(SizeChangeListener listener) {
