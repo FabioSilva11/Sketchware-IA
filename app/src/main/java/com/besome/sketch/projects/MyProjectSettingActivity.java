@@ -203,6 +203,8 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
             }
             if (isAndroidStudioProject()) {
                 binding.toolbar.setTitle("New Android Studio Project");
+            } else if (RecentProjectsRegistry.PROJECT_KIND_GAME_3D.equals(projectKind)) {
+                binding.toolbar.setTitle(R.string.project_type_game_3d);
             } else if (isGameProject()) {
                 binding.toolbar.setTitle(R.string.project_type_game_2d);
             }
@@ -625,6 +627,9 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
         }
         if (RecentProjectsRegistry.PROJECT_KIND_GAME_2D.equals(value)) {
             return RecentProjectsRegistry.PROJECT_KIND_GAME_2D;
+        }
+        if (RecentProjectsRegistry.PROJECT_KIND_GAME_3D.equals(value)) {
+            return RecentProjectsRegistry.PROJECT_KIND_GAME_3D;
         }
         return RecentProjectsRegistry.PROJECT_KIND_SKETCHWARE;
     }

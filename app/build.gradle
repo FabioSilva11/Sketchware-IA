@@ -129,6 +129,7 @@ kotlin {
 }
 
 dependencies {
+    implementation "org.godotengine:godot:4.7.2.stable"
     implementation fileTree(dir: "libs", include: ["*.jar", "*.aar"])
 
     implementation libs.bundles.ui

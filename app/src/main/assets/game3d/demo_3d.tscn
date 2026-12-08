@@ -1,0 +1,204 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://game3d/demo_3d.gd" id="1"]
+
+[sub_resource type="Environment" id="Environment"]
+background_mode = 1
+background_color = Color(0.059, 0.084, 0.15, 1)
+ambient_light_source = 3
+ambient_light_color = Color(0.68, 0.79, 1, 1)
+ambient_light_energy = 0.62
+
+[sub_resource type="Shader" id="GridShader"]
+code = "shader_type spatial;
+varying vec2 grid_xy;
+void vertex() {
+	grid_xy = VERTEX.xz;
+}
+void fragment() {
+	vec2 line_dist = abs(fract(grid_xy + vec2(0.5)) - vec2(0.5));
+	float line = 1.0 - smoothstep(0.017, 0.034, min(line_dist.x, line_dist.y));
+	ALBEDO = mix(vec3(0.16, 0.23, 0.32), vec3(0.29, 0.43, 0.57), line);
+	ROUGHNESS = 0.9;
+}"
+
+[sub_resource type="ShaderMaterial" id="GridMaterial"]
+shader = SubResource("GridShader")
+
+[sub_resource type="BoxMesh" id="TerrainMesh"]
+material = SubResource("GridMaterial")
+size = Vector3(14, 0.4, 14)
+
+[sub_resource type="BoxShape3D" id="TerrainShape"]
+size = Vector3(14, 0.4, 14)
+
+[sub_resource type="StandardMaterial3D" id="CubesMaterial"]
+albedo_color = Color(0.28, 0.48, 0.95, 1)
+roughness = 0.82
+
+[sub_resource type="BoxMesh" id="CubeMesh"]
+material = SubResource("CubesMaterial")
+size = Vector3(1.1, 1.1, 1.1)
+
+[sub_resource type="BoxShape3D" id="CubeShape"]
+size = Vector3(1.1, 1.1, 1.1)
+
+[sub_resource type="StandardMaterial3D" id="FloorAccentMaterial"]
+albedo_color = Color(0.30, 0.78, 0.72, 1)
+roughness = 0.72
+
+[sub_resource type="BoxMesh" id="PlatformMesh"]
+material = SubResource("FloorAccentMaterial")
+size = Vector3(2.4, 0.34, 2.1)
+
+[sub_resource type="BoxShape3D" id="PlatformShape"]
+size = Vector3(2.4, 0.34, 2.1)
+
+[sub_resource type="BoxMesh" id="RampMesh"]
+material = SubResource("FloorAccentMaterial")
+size = Vector3(1.5, 0.28, 2)
+
+[sub_resource type="BoxShape3D" id="RampShape"]
+size = Vector3(1.5, 0.28, 2)
+
+[sub_resource type="StandardMaterial3D" id="PlayerMaterial"]
+albedo_color = Color(1, 0.45, 0.30, 1)
+roughness = 0.68
+
+[sub_resource type="CapsuleMesh" id="PlayerMesh"]
+material = SubResource("PlayerMaterial")
+radius = 0.31
+height = 0.9
+
+[sub_resource type="CapsuleShape3D" id="PlayerShape"]
+radius = 0.31
+height = 0.9
+
+[sub_resource type="StandardMaterial3D" id="CoinMaterial"]
+albedo_color = Color(1, 0.74, 0.14, 1)
+metallic = 0.36
+roughness = 0.51
+emission_enabled = true
+emission = Color(0.69, 0.32, 0.03, 1)
+emission_energy_multiplier = 0.42
+
+[sub_resource type="CylinderMesh" id="CoinMesh"]
+material = SubResource("CoinMaterial")
+top_radius = 0.28
+bottom_radius = 0.28
+height = 0.12
+radial_segments = 32
+
+[sub_resource type="SphereShape3D" id="CoinShape"]
+radius = 0.50
+
+[sub_resource type="StandardMaterial3D" id="PortalMaterial"]
+albedo_color = Color(0.67, 0.43, 1, 1)
+roughness = 0.4
+emission_enabled = true
+emission = Color(0.42, 0.12, 0.95, 1)
+emission_energy_multiplier = 0.7
+
+[sub_resource type="TorusMesh" id="PortalMesh"]
+material = SubResource("PortalMaterial")
+inner_radius = 0.75
+outer_radius = 0.93
+rings = 32
+ring_segments = 12
+
+[sub_resource type="BoxShape3D" id="PortalShape"]
+size = Vector3(1.15, 1.9, 0.65)
+
+[node name="Demo3D" type="Node3D"]
+script = ExtResource("1")
+blocks = Array[Dictionary]([{"event": "physics", "op": "move", "value": 4.2}, {"event": "physics", "op": "jump", "value": 6.2}, {"event": "coin", "op": "collect", "value": 1}, {"event": "portal", "op": "finish", "value": 1}])
+
+[node name="Environment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+rotation = Vector3(-0.9, -0.5, 0)
+light_energy = 1.05
+shadow_enabled = true
+
+[node name="Terrain" type="StaticBody3D" parent="."]
+position = Vector3(0, -0.2, 0)
+
+[node name="GridMesh" type="MeshInstance3D" parent="Terrain"]
+mesh = SubResource("TerrainMesh")
+
+[node name="TerrainCollision" type="CollisionShape3D" parent="Terrain"]
+shape = SubResource("TerrainShape")
+
+[node name="CubeA" type="StaticBody3D" parent="."]
+position = Vector3(-2.6, 0.55, -2)
+
+[node name="Mesh" type="MeshInstance3D" parent="CubeA"]
+mesh = SubResource("CubeMesh")
+
+[node name="Collision" type="CollisionShape3D" parent="CubeA"]
+shape = SubResource("CubeShape")
+
+[node name="CubeB" type="StaticBody3D" parent="."]
+position = Vector3(-3.7, 0.55, -3.4)
+
+[node name="Mesh" type="MeshInstance3D" parent="CubeB"]
+mesh = SubResource("CubeMesh")
+
+[node name="Collision" type="CollisionShape3D" parent="CubeB"]
+shape = SubResource("CubeShape")
+
+[node name="Platform" type="StaticBody3D" parent="."]
+position = Vector3(3.3, 0.62, -2.05)
+
+[node name="Mesh" type="MeshInstance3D" parent="Platform"]
+mesh = SubResource("PlatformMesh")
+
+[node name="Collision" type="CollisionShape3D" parent="Platform"]
+shape = SubResource("PlatformShape")
+
+[node name="Ramp" type="StaticBody3D" parent="."]
+position = Vector3(3.3, 0.29, -0.14)
+rotation = Vector3(0.34, 0, 0)
+
+[node name="Mesh" type="MeshInstance3D" parent="Ramp"]
+mesh = SubResource("RampMesh")
+
+[node name="Collision" type="CollisionShape3D" parent="Ramp"]
+shape = SubResource("RampShape")
+
+[node name="Player" type="CharacterBody3D" parent="."]
+position = Vector3(0, 0.47, 4)
+
+[node name="Mesh" type="MeshInstance3D" parent="Player"]
+mesh = SubResource("PlayerMesh")
+
+[node name="Collision" type="CollisionShape3D" parent="Player"]
+shape = SubResource("PlayerShape")
+
+[node name="Coin" type="Area3D" parent="."]
+position = Vector3(0, 0.59, 1.15)
+collision_layer = 0
+
+[node name="GoldMesh" type="MeshInstance3D" parent="Coin"]
+rotation = Vector3(1.5708, 0, 0)
+mesh = SubResource("CoinMesh")
+
+[node name="PickupArea" type="CollisionShape3D" parent="Coin"]
+shape = SubResource("CoinShape")
+
+[node name="Portal" type="Area3D" parent="."]
+position = Vector3(0, 0.94, -4.8)
+collision_layer = 0
+
+[node name="RingMesh" type="MeshInstance3D" parent="Portal"]
+rotation = Vector3(1.5708, 0, 0)
+mesh = SubResource("PortalMesh")
+
+[node name="EntryArea" type="CollisionShape3D" parent="Portal"]
+shape = SubResource("PortalShape")
+
+[node name="Camera" type="Camera3D" parent="."]
+position = Vector3(0, 4.85, 11.3)
+current = true
+fov = 57.0

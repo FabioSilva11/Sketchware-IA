@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="game_3d_project_files_title">Project Files &amp; Media</string>
+    <string name="game_3d_assets_title">Assets</string>
+    <string name="game_3d_assets_description">Import and manage files in this project’s assets/ folder</string>
+    <string name="game_3d_export_godot_title">Exportar projeto Godot</string>
+    <string name="game_3d_export_godot_description">Salve um ZIP do projeto para abrir no Godot</string>
+    <string name="game_3d_export_save_first">Toque em Salvar no editor 3D antes de exportar.</string>
+    <string name="game_3d_export_in_progress">Já existe uma exportação aberta ou em andamento.</string>
+    <string name="game_3d_export_complete">Projeto Godot exportado em ZIP.</string>
+    <string name="game_3d_export_failed">Não foi possível exportar o projeto Godot.</string>
+    <string name="game_3d_export_invalid_scene">A cena salva está inválida ou é incompatível. Revise a cena no editor, toque em Salvar e tente novamente.</string>
+</resources>

@@ -69,6 +69,10 @@ public final class AdManager {
             @Override public void onActivityCreated(@NonNull Activity activity, @Nullable Bundle state) { }
             @Override public void onActivityStarted(@NonNull Activity activity) { }
             @Override public void onActivityResumed(@NonNull Activity activity) {
+                // Neither 3D workbench screen shows ads. Do not start the ad SDK while opening
+                // the isolated renderer or the native blocks editor.
+                if (activity instanceof pro.sketchware.activities.game3d.Game3DEditorActivity
+                        || activity instanceof pro.sketchware.activities.game3d.Game3DNativeBlocksActivity) return;
                 RESUMED.add(activity);
                 ensureInitialized();
                 for (BannerSlot slot : new ArrayList<>(BANNERS.values())) {

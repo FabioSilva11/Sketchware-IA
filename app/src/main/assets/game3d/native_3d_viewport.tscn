@@ -1,0 +1,62 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://game3d/native_3d_viewport.gd" id="1"]
+
+[sub_resource type="Environment" id="Environment"]
+background_mode = 1
+background_color = Color(0.07, 0.10, 0.16, 1)
+ambient_light_source = 3
+ambient_light_color = Color(0.74, 0.82, 1, 1)
+ambient_light_energy = 0.68
+
+[sub_resource type="Shader" id="WorkbenchGrid"]
+code = "shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never;
+varying vec2 world_xz;
+void vertex() {
+	world_xz = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
+}
+float grid_line(vec2 coords) {
+	vec2 width = max(fwidth(coords), vec2(0.0001));
+	vec2 edge = abs(fract(coords - 0.5) - 0.5) / width;
+	return 1.0 - clamp(min(edge.x, edge.y), 0.0, 1.0);
+}
+void fragment() {
+	float minor = grid_line(world_xz);
+	float major = grid_line(world_xz * 0.2);
+	vec2 width = max(fwidth(world_xz), vec2(0.0001));
+	float x_axis = 1.0 - smoothstep(0.2, 1.5, abs(world_xz.y) / width.y);
+	float z_axis = 1.0 - smoothstep(0.2, 1.5, abs(world_xz.x) / width.x);
+	ALBEDO = mix(vec3(0.22, 0.32, 0.44), vec3(0.39, 0.51, 0.65), major);
+	ALBEDO = mix(ALBEDO, vec3(0.76, 0.29, 0.32), x_axis);
+	ALBEDO = mix(ALBEDO, vec3(0.27, 0.47, 0.79), z_axis);
+	float fade = 1.0 - smoothstep(50.0, 120.0, length(CAMERA_POSITION_WORLD.xz - world_xz));
+	ALPHA = max(minor * 0.40, max(major * 0.68, max(x_axis, z_axis))) * fade;
+}"
+
+[sub_resource type="ShaderMaterial" id="WorkbenchGridMaterial"]
+shader = SubResource("WorkbenchGrid")
+
+[sub_resource type="PlaneMesh" id="WorkbenchPlane"]
+material = SubResource("WorkbenchGridMaterial")
+size = Vector2(2000, 2000)
+
+[node name="Native3DViewport" type="Node3D"]
+script = ExtResource("1")
+
+[node name="Environment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment")
+
+[node name="ViewportLight" type="DirectionalLight3D" parent="."]
+rotation = Vector3(-0.9, -0.56, 0)
+light_energy = 1.02
+
+[node name="Grid" type="MeshInstance3D" parent="."]
+position = Vector3(0, -0.006, 0)
+cast_shadow = 0
+mesh = SubResource("WorkbenchPlane")
+
+[node name="SceneObjects" type="Node3D" parent="."]
+
+[node name="WorkbenchCamera" type="Camera3D" parent="."]
+current = true

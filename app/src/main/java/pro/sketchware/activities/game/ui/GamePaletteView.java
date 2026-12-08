@@ -53,6 +53,17 @@ public class GamePaletteView extends LinearLayout {
         }
     }
 
+    /** Alternate palette contents rendered by the same native 2D item and drag code. */
+    public static final class PaletteSection {
+        public final String title;
+        public final List<PaletteEntry> entries;
+
+        public PaletteSection(@NonNull String title, @NonNull List<PaletteEntry> entries) {
+            this.title = title;
+            this.entries = List.copyOf(entries);
+        }
+    }
+
     private static final List<PaletteEntry> ALL_WORLD = List.of(
             new PaletteEntry(GameObjectBean.TYPE_SPRITE, "Sprite", R.drawable.ic_mtrl_image, 0xFF3B82F6),
             new PaletteEntry(GameObjectBean.TYPE_ANIMATED_SPRITE, "Animated", R.drawable.ic_mtrl_animation, 0xFF8B5CF6),
@@ -112,7 +123,10 @@ public class GamePaletteView extends LinearLayout {
     }
 
     private final List<PaletteEntry> entries = new ArrayList<>();
+    private final List<View> itemViews = new ArrayList<>();
     private PaletteListener paletteListener;
+    private LinearLayout listContainer;
+    private boolean paletteItemsEnabled = true;
 
     private int colorSurface;
     private int colorOutlineVariant;
@@ -129,6 +143,25 @@ public class GamePaletteView extends LinearLayout {
 
     public void setPaletteListener(PaletteListener listener) {
         this.paletteListener = listener;
+    }
+
+    /** Hosts may replace the default catalog without introducing a new palette visual style. */
+    public void setSections(@NonNull List<PaletteSection> sections) {
+        listContainer.removeAllViews();
+        entries.clear();
+        itemViews.clear();
+        for (PaletteSection section : sections) {
+            if (section.entries.isEmpty()) continue;
+            entries.addAll(section.entries);
+            addSection(getContext(), listContainer, section.title, section.entries);
+        }
+    }
+
+    /** Lets an alternate host disable placement without replacing the gesture implementation. */
+    public void setPaletteItemsEnabled(boolean enabled) {
+        if (paletteItemsEnabled == enabled) return;
+        paletteItemsEnabled = enabled;
+        for (View item : itemViews) item.setEnabled(enabled);
     }
 
     private void init(Context context) {
@@ -149,7 +182,7 @@ public class GamePaletteView extends LinearLayout {
         scrollView.setVerticalScrollBarEnabled(false);
         scrollView.setClipToPadding(false);
 
-        LinearLayout listContainer = new LinearLayout(context);
+        listContainer = new LinearLayout(context);
         listContainer.setOrientation(VERTICAL);
         listContainer.setPadding(0, dp(4), 0, dp(8));
         scrollView.addView(listContainer, new ViewGroup.LayoutParams(
@@ -198,7 +231,10 @@ public class GamePaletteView extends LinearLayout {
                 itemsContainer.getVisibility() == VISIBLE ? GONE : VISIBLE));
 
         for (PaletteEntry entry : sectionEntries) {
-            itemsContainer.addView(createPaletteItem(context, entry));
+            View item = createPaletteItem(context, entry);
+            if (!paletteItemsEnabled) item.setEnabled(false);
+            itemViews.add(item);
+            itemsContainer.addView(item);
         }
     }
 

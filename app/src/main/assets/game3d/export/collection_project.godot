@@ -1,0 +1,22 @@
+config_version=5
+
+[application]
+config/name="Jogo 3D do Sketchware"
+run/main_scene="res://game3d/collection_play.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[display]
+window/size/viewport_width=540
+window/size/viewport_height=960
+window/stretch/mode="canvas_items"
+window/handheld/orientation=1
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.047, 0.059, 0.11, 1)
+textures/vram_compression/import_etc2_astc=true
+limits/opengl/max_lights_per_object=2
+limits/opengl/max_renderable_lights=8
+limits/global_shader_variables/buffer_size=64
+gl_compatibility/item_buffer_size=128

@@ -52,7 +52,7 @@
             android:theme="@style/Theme.SketchwarePro" />
 
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name="pro.sketchware.utility.SketchwareFileProvider"
             android:authorities="${applicationId}.provider"
             android:exported="false"
             android:grantUriPermissions="true">
@@ -112,6 +112,19 @@
             android:name="pro.sketchware.activities.studio.AndroidStudioProjectActivity"
             android:configChanges="orientation|screenSize"
             android:theme="@style/Theme.SketchwarePro" />
+        <activity
+            android:name="pro.sketchware.activities.game3d.Game3DEditorActivity"
+            android:exported="false"
+            android:process=":game3d"
+            android:screenOrientation="fullSensor"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard"
+            android:theme="@style/Theme.SketchwarePro.SmallToolbar" />
+        <!-- Native blocks use the ordinary Android UI process; the Godot renderer remains isolated. -->
+        <activity
+            android:name="pro.sketchware.activities.game3d.Game3DNativeBlocksActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard"
+            android:theme="@style/Theme.SketchwarePro.SmallToolbar" />
         <activity
             android:name="pro.sketchware.activities.game.GameEngineActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard"

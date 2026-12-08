@@ -1,0 +1,7 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://game3d/editor.gd" id="1"]
+
+[node name="Jogo3D" type="Node3D"]
+script = ExtResource("1")
+standalone = true

@@ -1,0 +1,250 @@
+extends Node3D
+## Standalone demo. The editable "blocks" property in demo_3d.tscn is the
+## visual-block interchange: {event: String, op: String, value: number}.
+## Supported pairs: physics/move (m/s), physics/jump (m/s upward), coin/collect
+## (integer points), portal/finish (integer minimum points). Missing blocks
+## disable the associated behavior; unknown or duplicate opcodes are rejected.
+## The event sender only detects scene interactions; the program determines
+## what those interactions actually do.
+
+signal coins_changed(total: int)
+signal completed
+signal restarted
+
+const SCHEMA := {
+	"move": ["physics", 0.1, 12.0, false],
+	"jump": ["physics", 0.1, 12.0, false],
+	"collect": ["coin", 1.0, 20.0, true],
+	"finish": ["portal", 0.0, 20.0, true],
+}
+const CAMERA_OFFSET := Vector3(0.0, 4.4, 7.3)
+const LIFT := Vector3(0.0, 0.45, 0.0)
+const GRAVITY := 18.0
+
+@export var blocks: Array[Dictionary] = []
+@export var fixture_play := true
+@export var playtest_has_goal := false
+
+@onready var player: CharacterBody3D = $Player
+@onready var coin: Area3D = $Coin
+@onready var portal: Area3D = $Portal
+@onready var camera: Camera3D = $Camera
+
+var coins := 0
+var finished := false
+var _program: Dictionary = {}
+var _spawn: Vector3
+var _move_input := Vector2.ZERO
+var _jump_requested := false
+var _coin_taken := false
+var _hud: Label
+var _stick: Control
+var _jump_button: Button
+var _reset_button: Button
+var _touch_id := -1
+
+func _ready() -> void:
+	if not configure_blocks(blocks):
+		push_error("Blocos inválidos na cena de demonstração 3D.")
+	_spawn = player.position
+	player.floor_snap_length = 0.18
+	coin.body_entered.connect(_on_coin_entered)
+	portal.body_entered.connect(_on_portal_entered)
+	_create_hud()
+	if not fixture_play:
+		coin.monitoring = false
+		portal.monitoring = playtest_has_goal
+		portal.visible = playtest_has_goal
+	restart()
+
+## Replaces the program only if every record is valid.
+func configure_blocks(records: Array) -> bool:
+	if records.size() > SCHEMA.size():
+		return false
+	var next: Dictionary = {}
+	var saved: Array[Dictionary] = []
+	for record: Variant in records:
+		if not record is Dictionary or record.size() != 3:
+			return false
+		var op: Variant = record.get("op")
+		var value: Variant = record.get("value")
+		if not op is String or not SCHEMA.has(op) or next.has(op):
+			return false
+		var rule: Array = SCHEMA[op]
+		if record.get("event") != rule[0] or (not value is float and not value is int):
+			return false
+		if not is_finite(float(value)) or value < rule[1] or value > rule[2]:
+			return false
+		if rule[3] and float(value) != floorf(float(value)):
+			return false
+		next[op] = float(value)
+		saved.append(record.duplicate(true))
+	_program = next
+	blocks = saved
+	return true
+
+func set_move_input(value: Vector2) -> void:
+	_move_input = value.limit_length()
+	if is_instance_valid(_stick):
+		_stick.queue_redraw()
+
+func request_jump() -> void:
+	_jump_requested = true
+
+func restart() -> void:
+	player.position = _spawn
+	player.velocity = Vector3.ZERO
+	_touch_id = -1
+	set_move_input(Vector2.ZERO)
+	_jump_requested = false
+	_coin_taken = false
+	coins = 0
+	finished = false
+	coin.visible = fixture_play
+	camera.position = player.position + CAMERA_OFFSET
+	camera.look_at(player.position + LIFT)
+	coins_changed.emit(coins)
+	_set_status("Pegue a moeda e atravesse o portal." if fixture_play else ("Encontre a chegada." if playtest_has_goal else "Prévia da sua cena."))
+	restarted.emit()
+
+func _physics_process(delta: float) -> void:
+	var direction := _move_input
+	if direction.is_zero_approx():
+		direction = Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+	var speed: float = _program.get("move", 0.0) if not finished else 0.0
+	player.velocity.x = direction.x * speed
+	player.velocity.z = direction.y * speed
+	if not player.is_on_floor():
+		player.velocity.y -= GRAVITY * delta
+	if _jump_requested and player.is_on_floor() and not finished and _program.has("jump"):
+		player.velocity.y = _program.jump
+	_jump_requested = false
+	player.move_and_slide()
+	if player.position.y < -5.0:
+		restart()
+	camera.position = camera.position.lerp(player.position + CAMERA_OFFSET, 1.0 - exp(-9.0 * delta))
+	camera.look_at(player.position + LIFT)
+
+func _on_coin_entered(body: Node3D) -> void:
+	if body != player or _coin_taken or finished or not _program.has("collect"):
+		return
+	_coin_taken = true
+	coins += int(_program.collect)
+	coin.hide()
+	coins_changed.emit(coins)
+	_set_status("Moeda coletada. Agora entre no portal.")
+
+func _on_portal_entered(body: Node3D) -> void:
+	if body != player or finished or not _program.has("finish"):
+		return
+	var required := int(_program.finish)
+	if coins < required:
+		_set_status("O portal precisa de %d moeda(s)." % required)
+		return
+	finished = true
+	set_move_input(Vector2.ZERO)
+	_set_status("Você encontrou a saída! Toque em Reiniciar para jogar de novo.")
+	completed.emit()
+
+func show_program_message(value: String) -> void:
+	_set_status(value)
+
+func finish_from_block() -> void:
+	if not finished:
+		finished = true
+		set_move_input(Vector2.ZERO)
+		_set_status("Vitória!")
+
+func _set_status(value: String) -> void:
+	if is_instance_valid(_hud):
+		_hud.text = "Moedas: %d  |  %s" % [coins, value] if fixture_play else value
+
+func _create_hud() -> void:
+	var overlay := CanvasLayer.new()
+	add_child(overlay)
+	var layout := Control.new()
+	overlay.add_child(layout)
+	layout.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	layout.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var margin := 16.0
+	_hud = Label.new()
+	layout.add_child(_hud)
+	_hud.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_hud.offset_left = margin
+	_hud.offset_right = -margin
+	_hud.offset_top = margin
+	_hud.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_hud.add_theme_color_override("font_shadow_color", Color.BLACK)
+	_hud.add_theme_constant_override("shadow_offset_x", 2)
+	_hud.add_theme_constant_override("shadow_offset_y", 2)
+	_stick = Control.new()
+	layout.add_child(_stick)
+	_stick.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+	_stick.offset_left = margin
+	_stick.offset_top = -132
+	_stick.offset_right = 132
+	_stick.offset_bottom = -margin
+	_stick.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_stick.draw.connect(_draw_joystick)
+
+	var actions := VBoxContainer.new()
+	layout.add_child(actions)
+	actions.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+	actions.offset_left = -134
+	actions.offset_top = -128
+	actions.offset_right = -margin
+	actions.offset_bottom = -margin
+	actions.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_reset_button = Button.new()
+	_reset_button.text = "Reiniciar"
+	_reset_button.custom_minimum_size.y = 42
+	_reset_button.focus_mode = Control.FOCUS_NONE
+	actions.add_child(_reset_button)
+	_reset_button.pressed.connect(restart)
+	_jump_button = Button.new()
+	_jump_button.text = "Pular"
+	_jump_button.custom_minimum_size.y = 52
+	_jump_button.focus_mode = Control.FOCUS_NONE
+	actions.add_child(_jump_button)
+	_jump_button.button_down.connect(request_jump)
+
+func _draw_joystick() -> void:
+	var center := _stick.size * 0.5
+	var radius := minf(center.x, center.y) - 4.0
+	if radius <= 0.0:
+		return
+	_stick.draw_circle(center, radius, Color(0.10, 0.16, 0.24, 0.72), true, -1, true)
+	_stick.draw_arc(center, radius, 0.0, TAU, 40, Color("#accdff"), 2.0, true)
+	_stick.draw_circle(center + _move_input * radius * 0.66, radius * 0.32, Color("#a4c6fa"), true, -1, true)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_accept", false):
+		request_jump()
+
+## Raw touch is independent of mouse emulation and supports a joystick
+## pointer and action pointer at the same time.
+func _input(event: InputEvent) -> void:
+	if not is_instance_valid(_stick):
+		return
+	if event is InputEventScreenTouch:
+		if event.pressed and _jump_button.get_global_rect().has_point(event.position):
+			request_jump()
+			get_viewport().set_input_as_handled()
+		elif event.pressed and _reset_button.get_global_rect().has_point(event.position):
+			restart()
+			get_viewport().set_input_as_handled()
+		elif event.pressed and _touch_id == -1 and _stick.get_global_rect().has_point(event.position):
+			_touch_id = event.index
+			_move_stick(event.position)
+			get_viewport().set_input_as_handled()
+		elif not event.pressed and event.index == _touch_id:
+			_touch_id = -1
+			set_move_input(Vector2.ZERO)
+			get_viewport().set_input_as_handled()
+	elif event is InputEventScreenDrag and event.index == _touch_id:
+		_move_stick(event.position)
+		get_viewport().set_input_as_handled()
+
+func _move_stick(screen_position: Vector2) -> void:
+	var axis := (screen_position - _stick.get_global_rect().get_center()) / (_stick.size.x * 0.43)
+	set_move_input(axis if axis.length() >= 0.1 else Vector2.ZERO)

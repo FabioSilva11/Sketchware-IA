@@ -166,6 +166,8 @@ public class ChatFragment extends StoragePermissionFragment implements pro.sketc
 
         executorService.execute(() -> {
             List<HashMap<String, Object>> loadedProjects = RecentProjectsRegistry.a();
+            // The 3D scene schema is not supported by the existing workspace chat tools yet.
+            loadedProjects.removeIf(RecentProjectsRegistry::isGame3DProject);
             loadedProjects.sort(new ProjectComparator(preference.d("sortBy"), preference.a("pinnedProject", "-1")));
             java.util.Collections.reverse(loadedProjects);
 

@@ -305,6 +305,9 @@ public class ProjectsStoreFragment extends Fragment implements MainSearchable {
                     if (androidStudio || RecentProjectsRegistry.isAndroidStudioProject(restoredMetadata)) {
                         intent = new Intent(activity, AndroidStudioProjectActivity.class)
                                 .putExtra(AndroidStudioProjectActivity.EXTRA_SC_ID, id);
+                    } else if (RecentProjectsRegistry.isGame3DProject(restoredMetadata)) {
+                        intent = new Intent(activity, pro.sketchware.activities.game3d.Game3DEditorActivity.class)
+                                .putExtra("sc_id", id);
                     } else if (RecentProjectsRegistry.isGameProject(restoredMetadata)) {
                         ProjectTracker.setScId(id);
                         DesignActivity.sc_id = id;

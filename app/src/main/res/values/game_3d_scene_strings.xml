@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="game_3d_scenes_title">Cenas do projeto</string>
+    <string name="game_3d_scene_current">Cena atual</string>
+    <string name="game_3d_scene_default">Cena 1</string>
+    <string name="game_3d_scene_new">Nova cena</string>
+    <string name="game_3d_scene_name">Nome da cena</string>
+    <string name="game_3d_scene_manage">Gerenciar cenas</string>
+    <string name="game_3d_scene_rename">Renomear</string>
+    <string name="game_3d_scene_duplicate">Duplicar</string>
+    <string name="game_3d_scene_set_initial">Definir como cena inicial</string>
+    <string name="game_3d_scene_initial_label">%1$s · inicial</string>
+    <string name="game_3d_scene_active_label">%1$s · aberta</string>
+    <string name="game_3d_scene_delete">Excluir cena</string>
+    <string name="game_3d_scene_delete_body">Excluir a cena “%1$s” deste projeto? A exclusão só será gravada ao salvar.</string>
+    <string name="game_3d_scene_change_failed">Não foi possível alterar as cenas. Confira se o nome é válido, único e se o projeto tem menos de 32 cenas.</string>
+    <string name="game_3d_scenes_saved">Cenas do projeto salvas.</string>
+    <string name="game_3d_scene_save_before_blocks">Salvar antes de abrir os blocos?</string>
+    <string name="game_3d_scene_save_before_blocks_body">Salve as cenas para preservar as alterações enquanto o editor de blocos está aberto.</string>
+    <string name="game_3d_scene_save_and_open">Salvar e abrir</string>
+    <string name="game_3d_scene_blocks_mismatch">Os blocos pertencem a outra cena e não foram aplicados.</string>
+    <string name="game_3d_export_glb_unavailable">A exportação de projetos com modelos GLB ainda não está disponível. O projeto e os modelos foram preservados.</string>
+</resources>
