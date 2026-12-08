@@ -25,12 +25,13 @@ import java.io.File;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import pro.sketchware.workspace.ProjectArchiveManager;
+import pro.sketchware.workspace.AndroidStudioExportArchive;
 import pro.sketchware.core.BackgroundTask;
 import pro.sketchware.compiler.ProjectBuilder;
 import pro.sketchware.beans.ProjectDataManager;
@@ -252,22 +253,16 @@ public class ExportProjectActivity extends BaseAppCompatActivity {
         try {
             File exportedProjectRoot = generateAndroidStudioSourceProject();
 
-            ArrayList<String> toCompress = new ArrayList<>();
-            toCompress.add(exportedProjectRoot.getAbsolutePath());
             String exportedFilename = MapValueUtils.c(sc_metadata, "my_ws_name") + ".zip";
+            File exportedSourcesZip = new File(export_src_full_path, exportedFilename);
 
-            String exportedSourcesZipPath = WorkspacePathManager.s() + File.separator + "export_src" + File.separator + exportedFilename;
-            if (file_utility.e(exportedSourcesZipPath)) {
-                file_utility.c(exportedSourcesZipPath);
-            }
-
-            ArrayList<String> toExclude = new ArrayList<>();
+            HashSet<String> toExclude = new HashSet<>();
             if (!new File(new FilePathUtil().getPathJava(sc_id) + File.separator + "SketchApplication.java").exists()) {
                 toExclude.add("SketchApplication.java");
             }
             toExclude.add("DebugActivity.java");
 
-            new ProjectArchiveManager().a(exportedSourcesZipPath, toCompress, toExclude);
+            AndroidStudioExportArchive.write(exportedProjectRoot.toPath(), exportedSourcesZip.toPath(), toExclude);
             project_metadata.e();
             runOnUiThread(() -> initializeAfterExportedSourceViews(exportedFilename));
         } catch (Exception e) {
