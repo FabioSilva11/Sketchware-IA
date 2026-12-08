@@ -34,6 +34,19 @@ public class PaletteSearchTest {
     }
 
     @Test
+    public void keepsMatchingCustomCategoriesDistinctAndInCatalogOrder() {
+        record Category(int id, String label) {}
+        var first = new Category(10, "Animação");
+        var second = new Category(20, "Animacao");
+        var unrelated = new Category(30, "Colisão");
+        var categories = List.of(first, unrelated, second);
+
+        assertEquals(List.of(first, second), PaletteSearch.filter(categories, "animacao", Category::label));
+        assertEquals(List.of(unrelated), PaletteSearch.filter(categories, "colisao", Category::label));
+        assertEquals(categories, PaletteSearch.filter(categories, "", Category::label));
+    }
+
+    @Test
     public void noMatchReturnsAnEmptyList() {
         assertTrue(PaletteSearch.filter(catalog, "missing", Function.identity()).isEmpty());
     }
