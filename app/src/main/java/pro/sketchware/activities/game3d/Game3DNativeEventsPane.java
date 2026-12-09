@@ -20,17 +20,41 @@ final class Game3DNativeEventsPane {
     private Game3DNativeEventsPane() { }
 
     static void render(LinearLayout parent, String sceneTitle, JsonObject program, Consumer<String> open) {
-        parent.removeAllViews();
-        row(parent, sceneTitle, program, "start", "Ao iniciar", R.drawable.ic_mtrl_code, open);
-        row(parent, sceneTitle, program, "update", "Ao atualizar", R.drawable.ic_mtrl_run, open);
+        render(parent, sceneTitle, program, null, open);
     }
 
-    private static void row(LinearLayout parent, String sceneTitle, JsonObject program,
+    static void render(LinearLayout parent, String sceneTitle, JsonObject program,
+                       String buttonName, Consumer<String> open) {
+        render(parent, sceneTitle, program, buttonName, null, open);
+    }
+
+    static void render(LinearLayout parent, String sceneTitle, JsonObject program,
+                       String buttonName, String triggerName, Consumer<String> open) {
+        parent.removeAllViews();
+        row(parent, "Cena 3D", sceneTitle, program, "start", "Ao iniciar", R.drawable.ic_mtrl_code, open);
+        row(parent, "Cena 3D", sceneTitle, program, "update", "Ao atualizar", R.drawable.ic_mtrl_run, open);
+        if (buttonName != null || program.has("button_press")) {
+            row(parent, "Interface do jogo", buttonName == null ? "Botão não encontrado" : buttonName,
+                    program, "button_press", "Ao pressionar", R.drawable.ic_mtrl_code, open);
+        }
+        String triggerTarget = triggerName == null ? "Gatilho não encontrado" : triggerName;
+        if (triggerName != null || hasBlocks(program, "trigger_enter"))
+            row(parent, "Física", triggerTarget, program, "trigger_enter", "Ao entrar", R.drawable.ic_mtrl_target, open);
+        if (triggerName != null || hasBlocks(program, "trigger_exit"))
+            row(parent, "Física", triggerTarget, program, "trigger_exit", "Ao sair", R.drawable.ic_mtrl_target, open);
+    }
+
+    private static boolean hasBlocks(JsonObject program, String event) {
+        JsonElement value = program.get(event);
+        return value != null && value.isJsonArray() && !value.getAsJsonArray().isEmpty();
+    }
+
+    private static void row(LinearLayout parent, String targetType, String targetName, JsonObject program,
                             String event, String title, int icon, Consumer<String> open) {
         View card = LayoutInflater.from(parent.getContext()).inflate(R.layout.fr_logic_list_item, parent, false);
         ((ImageView) card.findViewById(R.id.img_icon)).setImageResource(icon);
-        ((TextView) card.findViewById(R.id.tv_target_type)).setText("Cena 3D");
-        ((TextView) card.findViewById(R.id.tv_target_id)).setText(sceneTitle);
+        ((TextView) card.findViewById(R.id.tv_target_type)).setText(targetType);
+        ((TextView) card.findViewById(R.id.tv_target_id)).setText(targetName);
         TextView name = card.findViewById(R.id.tv_event_name);
         name.setVisibility(View.VISIBLE);
         name.setText(title);

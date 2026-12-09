@@ -16,6 +16,14 @@ final class Game3DNativeMoveEdit {
     private Game3DNativeMoveEdit() { }
 
     static boolean apply(Game3DNativeDocument document, int id, String coordinates) {
+        return applyTransform(document, id, coordinates, "position");
+    }
+
+    static boolean applyScale(Game3DNativeDocument document, int id, String coordinates) {
+        return applyTransform(document, id, coordinates, "scale");
+    }
+
+    private static boolean applyTransform(Game3DNativeDocument document, int id, String coordinates, String field) {
         if (id <= 0 || coordinates == null || coordinates.length() > 160) return false;
         JsonObject node = document.getObject(id);
         // Parent state affects rendered visibility and selection. Follow the validated
@@ -33,19 +41,19 @@ final class Game3DNativeMoveEdit {
             input.setStrictness(Strictness.STRICT);
             JsonElement value = JsonParser.parseReader(input);
             if (!value.isJsonArray() || input.peek() != JsonToken.END_DOCUMENT) return false;
-            JsonArray position = value.getAsJsonArray();
-            if (position.size() != 3) return false;
-            JsonArray old = node.getAsJsonArray("position");
+            JsonArray vector = value.getAsJsonArray();
+            if (vector.size() != 3) return false;
+            JsonArray old = node.getAsJsonArray(field);
             boolean changed = false;
-            for (int i = 0; i < position.size(); i++) {
-                JsonElement axis = position.get(i);
+            for (int i = 0; i < vector.size(); i++) {
+                JsonElement axis = vector.get(i);
                 if (!axis.isJsonPrimitive() || !axis.getAsJsonPrimitive().isNumber()
                         || !Double.isFinite(axis.getAsDouble())) return false;
                 changed |= axis.getAsDouble() != old.get(i).getAsDouble();
             }
             if (!changed) return false;
             JsonObject patch = new JsonObject();
-            patch.add("position", position);
+            patch.add(field, vector);
             // The document's existing schema validator enforces coordinate range.
             return document.updateObject(id, patch);
         } catch (IOException | RuntimeException malformed) {

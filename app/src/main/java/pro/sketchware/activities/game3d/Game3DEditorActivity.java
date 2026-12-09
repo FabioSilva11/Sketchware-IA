@@ -61,6 +61,7 @@ public final class Game3DEditorActivity extends GodotActivity {
     private static final String STATE_EXPORT_STAGE = "game3d_export_stage";
     private static final String STATE_ACTIVE_SCENE = "game3d_active_scene";
     private static final String STATE_BLOCK_SCENE = "game3d_block_scene";
+    private static final String STATE_MODEL_SCENE = "game3d_model_scene";
     private static final ExecutorService EXPORT_IO = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean EXPORT_WRITING = new AtomicBoolean();
 
@@ -68,11 +69,19 @@ public final class Game3DEditorActivity extends GodotActivity {
     private Path exportScenePath;
     private Path savedSingleSource;
     private Path collectionPath;
-    private final Game3DSceneCollection scenes = new Game3DSceneCollection();
+    private GameSourceProject3d scenes;
+    private View legacySourceCard;
     private JsonObject savedCollection;
     private int activeSceneId;
     private int pendingBlockSceneId;
     private Game3DViewportBridge viewportBridge;
+    private Game3DModelAssets modelAssets;
+    private Game3DModelPicker modelPicker;
+    private int pendingModelScene;
+    private boolean importingModel;
+    private boolean readingModels;
+    private final ActivityResultLauncher<String[]> pickModel = registerForActivityResult(
+            Game3DModelPicker.openDocument(), this::onPickedModel);
     private Game3DNativeEditorController editor;
     private final Game3DNativeDocument document = new Game3DNativeDocument();
     private boolean readOnly;
@@ -111,8 +120,188 @@ public final class Game3DEditorActivity extends GodotActivity {
                 }
             });
 
+    void requestImmersivePreview() {
+        if (readOnly || editor == null || !editor.beforeSwitchingScenes()) return;
+        if (!hasSceneChanges()) {
+            launchImmersivePreview();
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.game_3d_playtest_save_title)
+                .setNegativeButton(R.string.common_word_cancel, null)
+                .setPositiveButton(R.string.game_3d_playtest_save_action, (dialog, which) -> {
+                    if (editor.save()) launchImmersivePreview();
+                }).show();
+    }
+
+    private void launchImmersivePreview() {
+        try {
+            startActivity(Game3DPreviewActivity.createIntent(this, scenes.runtimeScene(activeSceneId), projectId));
+        } catch (IllegalArgumentException invalid) {
+            GameSourceDialog.showError(this, invalid.getMessage());
+        } catch (IOException | RuntimeException error) {
+            Toast.makeText(this, R.string.game_3d_playtest_failed, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void pickGlbModel() {
+        if (modelPicker == null || readOnly || editor == null || !editor.beforeOpeningBlocks()) return;
+        if (pendingModelScene != 0 || importingModel || readingModels) {
+            Toast.makeText(this, R.string.game_3d_model_busy, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pendingModelScene = activeSceneId;
+        try {
+            pickModel.launch(Game3DModelPicker.mimeTypes());
+        } catch (RuntimeException unavailable) {
+            pendingModelScene = 0;
+            showImportError(getString(R.string.game_3d_model_picker_error));
+        }
+    }
+
+    private void openModelLibrary() {
+        if (modelPicker == null || readOnly || editor == null || !editor.beforeOpeningBlocks()) return;
+        if (pendingModelScene != 0 || importingModel || readingModels) {
+            Toast.makeText(this, R.string.game_3d_model_busy, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int scene = activeSceneId;
+        readingModels = true;
+        modelPicker.listModels(models -> {
+            readingModels = false;
+            if (!canUseModelLibrary(scene)) return;
+            var dialog = new MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.game_3d_model_library_title)
+                    .setNegativeButton(R.string.common_word_cancel, null)
+                    .setNeutralButton(R.string.game_3d_model_import_title, (d, which) -> pickGlbModel());
+            if (models.isEmpty()) {
+                dialog.setMessage(R.string.game_3d_model_library_empty);
+            } else {
+                var counts = new java.util.HashMap<String, Integer>();
+                for (var model : models) counts.merge(model.displayName().toLowerCase(java.util.Locale.ROOT), 1, Integer::sum);
+                var labels = new CharSequence[models.size()];
+                for (int i = 0; i < models.size(); i++) {
+                    var model = models.get(i);
+                    String label = model.displayName();
+                    labels[i] = counts.get(label.toLowerCase(java.util.Locale.ROOT)) > 1
+                            ? getString(R.string.game_3d_model_library_duplicate, label, model.id().substring(0, 8))
+                            : label;
+                }
+                dialog.setItems(labels, (d, i) -> selectLibraryModel(scene, models.get(i).id()));
+            }
+            dialog.show();
+        }, () -> modelLibraryError(scene, R.string.game_3d_model_library_error));
+    }
+
+    private void selectLibraryModel(int scene, String id) {
+        if (!canUseModelLibrary(scene) || readingModels || importingModel || pendingModelScene != 0) return;
+        readingModels = true;
+        modelPicker.loadModel(id, model -> {
+            readingModels = false;
+            if (canUseModelLibrary(scene) && editor.armImportedModel(model)) return;
+            if (!isFinishing() && !isDestroyed()) {
+                Toast.makeText(this, R.string.game_3d_model_library_stale, Toast.LENGTH_LONG).show();
+            }
+        }, () -> modelLibraryError(scene, R.string.game_3d_model_library_invalid));
+    }
+
+    private boolean canUseModelLibrary(int scene) {
+        return !readOnly && !isFinishing() && !isDestroyed() && editor != null && modelPicker != null
+                && activeSceneId == scene;
+    }
+
+    private void modelLibraryError(int scene, int message) {
+        readingModels = false;
+        if (canUseModelLibrary(scene)) Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+    }
+
+    private void onPickedModel(@Nullable Uri selection) {
+        final int owningScene = pendingModelScene;
+        pendingModelScene = 0;
+        if (selection == null || readOnly || modelPicker == null || owningScene == 0
+                || activeSceneId != owningScene) return;
+        importingModel = true;
+        modelPicker.importSelection(selection, new Game3DModelImportJob.Callback() {
+            @Override public void imported(Game3DModelAssets.Asset model) {
+                importingModel = false;
+                if (isFinishing() || isDestroyed() || readOnly || editor == null) return;
+                if (activeSceneId == owningScene && editor.armImportedModel(model)) return;
+                Toast.makeText(Game3DEditorActivity.this, R.string.game_3d_model_stale, Toast.LENGTH_LONG).show();
+            }
+
+            @Override public void failed(IOException error) {
+                importingModel = false;
+                if (!isFinishing() && !isDestroyed() && activeSceneId == owningScene) {
+                    showImportError(error.getMessage());
+                }
+            }
+        });
+    }
+
+    private void showImportError(String detail) {
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.game_3d_model_import_error)
+                .setMessage(detail == null ? getString(R.string.game_3d_model_picker_error) : detail)
+                .setPositiveButton(android.R.string.ok, null).show();
+    }
+
+    private void refreshLegacySourceCard() {
+        if (legacySourceCard != null) {
+            legacySourceCard.setVisibility(scenes != null && scenes.hasLegacySource() ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void openSourceManager() {
+        if (readOnly || scenes == null || editor == null || !editor.beforeOpeningBlocks()
+                || pendingBlockSceneId != 0) return;
+        if (!hasSceneChanges()) {
+            launchSourceManager();
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.game_3d_source_save_scene)
+                .setNegativeButton(R.string.common_word_cancel, null)
+                .setPositiveButton(R.string.game_3d_scene_save_and_open, (dialog, which) -> {
+                    if (editor.save()) launchSourceManager();
+                }).show();
+    }
+
+    private void launchSourceManager() {
+        final int sceneId = activeSceneId;
+        var targets = new ArrayList<GameSourceDialog.Target>();
+        for (var object : document.objects()) {
+            if (!Game3DBlockCatalog.acceptsObjectShape("move_xyz", object.get("shape").getAsString())) continue;
+            targets.add(new GameSourceDialog.Target(object.get("id").getAsInt(), object.get("name").getAsString()));
+        }
+        var events = Game3DBlockCatalog.events().stream()
+                .map(event -> new GameSourceDialog.Event(event.id(), switch (event.id()) {
+                    case "start" -> getString(R.string.game_3d_source_start);
+                    case "update" -> getString(R.string.game_3d_source_update);
+                    default -> event.title();
+                }))
+                .filter(event -> !scenes.readSource(sceneId, event.id()).isEmpty()).toList();
+        if (events.isEmpty()) {
+            new MaterialAlertDialogBuilder(this).setTitle(R.string.game_3d_legacy_source_title)
+                    .setMessage(R.string.game_3d_legacy_source_other_scene)
+                    .setPositiveButton(android.R.string.ok, null).show();
+            return;
+        }
+        GameSourceDialog.showManager(this, currentSceneTitle(), events, targets, new GameSourceDialog.Events() {
+            @Override public String load(String event) { return scenes.readSource(sceneId, event); }
+
+            @Override public void apply(String event, String source) throws IOException {
+                if (isFinishing() || readOnly || activeSceneId != sceneId || hasSceneChanges()) throw new IOException();
+                if (source.equals(scenes.readSource(sceneId, event))) return;
+                var draft = scenes.copy();
+                draft.writeSource(sceneId, event, source);
+                saveProjectDraft(draft);
+                refreshLegacySourceCard();
+            }
+        });
+    }
+
     void openBlocks(String event) {
-        if (readOnly || editor == null || !Set.of("start", "update").contains(event)
+        if (readOnly || editor == null || Game3DBlockCatalog.findEvent(event) == null
                 || !editor.beforeOpeningBlocks() || pendingBlockSceneId != 0) return;
         if (hasSceneChanges()) {
             new MaterialAlertDialogBuilder(this)
@@ -127,12 +316,15 @@ public final class Game3DEditorActivity extends GodotActivity {
     }
 
     private void launchBlocks(String event) {
+        int characterId = 0;
         JsonArray objects = new JsonArray();
         for (JsonObject object : document.objects()) {
             JsonObject summary = new JsonObject();
             summary.add("id", object.get("id"));
             summary.add("name", object.get("name"));
+            summary.add("shape", object.get("shape"));
             objects.add(summary);
+            if ("character".equals(object.get("shape").getAsString())) characterId = object.get("id").getAsInt();
         }
         String program = document.getProgram().toString();
         String sceneObjects = objects.toString();
@@ -143,7 +335,10 @@ public final class Game3DEditorActivity extends GodotActivity {
         pendingBlockSceneId = activeSceneId;
         try {
             editBlocks.launch(new Intent(this, Game3DNativeBlocksActivity.class)
-                    .putExtra("program", program).putExtra("objects", sceneObjects).putExtra("event", event));
+                    .putExtra(Game3DNativeBlocksActivity.EXTRA_PROGRAM, program)
+                    .putExtra(Game3DNativeBlocksActivity.EXTRA_OBJECTS, sceneObjects)
+                    .putExtra(Game3DNativeBlocksActivity.EXTRA_EVENT, event)
+                    .putExtra(Game3DNativeBlocksActivity.EXTRA_CHARACTER_ID, characterId));
         } catch (android.content.ActivityNotFoundException unavailable) {
             pendingBlockSceneId = 0;
             sceneOperationFailed();
@@ -151,7 +346,7 @@ public final class Game3DEditorActivity extends GodotActivity {
     }
 
     String currentSceneTitle() {
-        for (var scene : scenes.listScenes()) if (scene.id() == activeSceneId) return scene.name();
+        if (scenes != null) for (var scene : scenes.listScenes()) if (scene.id() == activeSceneId) return scene.name();
         return getString(R.string.game_3d_scene_current);
     }
 
@@ -159,8 +354,12 @@ public final class Game3DEditorActivity extends GodotActivity {
         exportScenePath = legacyPath.resolveSibling("scenegraph-v4.json");
         collectionPath = legacyPath.resolveSibling("scene-collection-v1.json");
         if (Files.exists(collectionPath, LinkOption.NOFOLLOW_LINKS)) {
-            readOnly = !scenes.open(collectionPath);
-            hasSavedCollection = !readOnly;
+            try {
+                scenes = GameSourceProject3d.open(collectionPath);
+                hasSavedCollection = true;
+            } catch (IOException invalid) {
+                readOnly = true;
+            }
         } else {
             if (Files.exists(exportScenePath, LinkOption.NOFOLLOW_LINKS)) {
                 readOnly = !document.open(exportScenePath);
@@ -170,8 +369,11 @@ public final class Game3DEditorActivity extends GodotActivity {
                 if (!readOnly) savedSingleSource = legacyPath;
             }
             // Import the existing project in memory only; don't overwrite its old scene file.
-            if (!readOnly && !scenes.fromSingle(projectName, document)) {
-                readOnly = !scenes.fromSingle(getString(R.string.game_3d_scene_default), document);
+            if (!readOnly) {
+                var canonical = new Game3DSceneCollection();
+                readOnly = !canonical.fromSingle(projectName, document)
+                        && !canonical.fromSingle(getString(R.string.game_3d_scene_default), document);
+                if (!readOnly) scenes = GameSourceProject3d.fromCollection(canonical.snapshot());
             }
         }
         if (readOnly) return;
@@ -179,19 +381,31 @@ public final class Game3DEditorActivity extends GodotActivity {
         activeSceneId = scenes.readScene(restored) != null ? restored : scenes.initialId();
         JsonObject first = scenes.readScene(activeSceneId);
         readOnly = first == null || !document.load(first);
-        if (!readOnly) savedCollection = scenes.snapshot();
+        if (!readOnly) savedCollection = scenes.visualCollection();
     }
 
     boolean hasSceneChanges() {
-        return !readOnly && (savedCollection == null || !savedCollection.equals(scenes.snapshot())
+        return !readOnly && (savedCollection == null || !savedCollection.equals(scenes.visualCollection())
                 || !document.snapshot().equals(scenes.readScene(activeSceneId)));
     }
 
     boolean saveScenes() {
-        if (!captureActiveScene() || collectionPath == null || !scenes.save(collectionPath)) return false;
-        savedCollection = scenes.snapshot();
+        if (readOnly || scenes == null || collectionPath == null) return false;
+        var draft = scenes.copy();
+        if (!draft.replaceScene(activeSceneId, document.snapshot())) return false;
+        try {
+            saveProjectDraft(draft);
+            return true;
+        } catch (IOException | RuntimeException failure) {
+            return false;
+        }
+    }
+
+    private void saveProjectDraft(GameSourceProject3d draft) throws IOException {
+        draft.save(collectionPath);
+        scenes = draft;
+        savedCollection = draft.visualCollection();
         hasSavedCollection = true;
-        return true;
     }
 
     private boolean captureActiveScene() {
@@ -219,7 +433,7 @@ public final class Game3DEditorActivity extends GodotActivity {
                 .setPositiveButton(R.string.game_3d_scene_new, (dialog, which) -> requestSceneName(
                         R.string.game_3d_scene_new, "", name -> {
                             if (!captureActiveScene()) { sceneOperationFailed(); return; }
-                            int id = scenes.create(name);
+                            int id = scenes.createScene(name);
                             if (id == 0 || !loadScene(id, false)) sceneOperationFailed();
                         }))
                 .setNeutralButton(R.string.game_3d_scene_manage, (dialog, which) -> manageScenes())
@@ -253,13 +467,13 @@ public final class Game3DEditorActivity extends GodotActivity {
         List<Runnable> actions = new ArrayList<>();
         titles.add(getString(R.string.game_3d_scene_rename));
         actions.add(() -> requestSceneName(R.string.game_3d_scene_rename, item.name(), name -> {
-            if (!scenes.rename(item.id(), name)) sceneOperationFailed();
+            if (!scenes.renameScene(item.id(), name)) sceneOperationFailed();
             else editor.refreshSceneLabel();
         }));
         titles.add(getString(R.string.game_3d_scene_duplicate));
         actions.add(() -> requestSceneName(R.string.game_3d_scene_duplicate, "", name -> {
             if (!captureActiveScene()) { sceneOperationFailed(); return; }
-            int duplicate = scenes.duplicate(item.id(), name);
+            int duplicate = scenes.duplicateScene(item.id(), name);
             if (duplicate == 0 || !loadScene(duplicate, false)) sceneOperationFailed();
         }));
         if (item.id() != scenes.initialId()) {
@@ -321,12 +535,14 @@ public final class Game3DEditorActivity extends GodotActivity {
         exportPickerPending = state != null && state.getBoolean(STATE_EXPORT_PICKER);
         preparedExportName = state == null ? null : state.getString(STATE_EXPORT_STAGE);
         pendingBlockSceneId = state == null ? 0 : state.getInt(STATE_BLOCK_SCENE, 0);
+        pendingModelScene = state == null ? 0 : state.getInt(STATE_MODEL_SCENE, 0);
         projectId = getIntent().getStringExtra("sc_id");
         if (projectId != null && projectId.matches("[0-9]{1,18}")) {
             File directory = new File(WorkspacePathManager.b(projectId));
             if (new File(WorkspacePathManager.c(projectId), "project").isFile()
                     && (directory.isDirectory() || directory.mkdirs())) {
                 scenePath = new File(directory, "scene3d.json").getAbsolutePath();
+                modelAssets = new Game3DModelAssets(directory.toPath());
                 var metadata = RecentProjectsRegistry.b(projectId);
                 if (metadata != null && metadata.get("my_ws_name") instanceof String name
                         && name.length() <= 128) {
@@ -341,6 +557,7 @@ public final class Game3DEditorActivity extends GodotActivity {
             return;
         }
         openProjectScenes(state, new File(scenePath).toPath());
+        if (!readOnly) modelPicker = new Game3DModelPicker(this, collectionPath.getParent());
         if (readOnly) {
             // Do not display the starter objects as if the damaged project contained them.
             var emptyDisplay = document.snapshot();
@@ -370,7 +587,7 @@ public final class Game3DEditorActivity extends GodotActivity {
     @NonNull
     @Override
     public Set<GodotPlugin> getHostPlugins(@NonNull Godot godot) {
-        if (viewportBridge == null) viewportBridge = new Game3DViewportBridge(godot);
+        if (viewportBridge == null) viewportBridge = new Game3DViewportBridge(godot, modelAssets);
         Set<GodotPlugin> plugins = new HashSet<>(super.getHostPlugins(godot));
         plugins.add(viewportBridge);
         return plugins;
@@ -406,6 +623,7 @@ public final class Game3DEditorActivity extends GodotActivity {
 
     @Override
     protected void onDestroy() {
+        if (modelPicker != null) modelPicker.close();
         if (editor != null) editor.detach();
         super.onDestroy();
     }
@@ -430,6 +648,7 @@ public final class Game3DEditorActivity extends GodotActivity {
         if (drawerButton != null) drawerButton.setTitle(R.string.game_3d_project_files_title);
         toolbar.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == R.id.design_actionbar_titleopen_drawer) {
+                refreshLegacySourceCard();
                 drawer.openDrawer(GravityCompat.END);
                 return true;
             }
@@ -464,6 +683,42 @@ public final class Game3DEditorActivity extends GodotActivity {
         });
         drawerItems.addView(assets.getRoot());
 
+        if (!readOnly) {
+            var glb = DesignDrawerItemBinding.inflate(getLayoutInflater(), drawerItems, false);
+            glb.getRoot().setStrokeWidth(0);
+            glb.imgIcon.setImageResource(R.drawable.ic_mtrl_file_present);
+            glb.tvRootTitle.setText(R.string.game_3d_model_import_title);
+            glb.tvSubTitle.setText(R.string.game_3d_model_import_description);
+            glb.getRoot().setOnClickListener(v -> {
+                drawer.closeDrawer(GravityCompat.END);
+                pickGlbModel();
+            });
+            drawerItems.addView(glb.getRoot());
+
+            var library = DesignDrawerItemBinding.inflate(getLayoutInflater(), drawerItems, false);
+            library.getRoot().setStrokeWidth(0);
+            library.imgIcon.setImageResource(R.drawable.ic_mtrl_file_present);
+            library.tvRootTitle.setText(R.string.game_3d_model_library_title);
+            library.tvSubTitle.setText(R.string.game_3d_model_library_description);
+            library.getRoot().setOnClickListener(v -> {
+                drawer.closeDrawer(GravityCompat.END);
+                openModelLibrary();
+            });
+            drawerItems.addView(library.getRoot());
+
+            var source = DesignDrawerItemBinding.inflate(getLayoutInflater(), drawerItems, false);
+            source.getRoot().setStrokeWidth(0);
+            source.imgIcon.setImageResource(R.drawable.ic_mtrl_code);
+            source.tvRootTitle.setText(R.string.game_3d_legacy_source_title);
+            source.tvSubTitle.setText(R.string.game_3d_legacy_source_description);
+            source.getRoot().setOnClickListener(v -> {
+                drawer.closeDrawer(GravityCompat.END);
+                openSourceManager();
+            });
+            legacySourceCard = source.getRoot();
+            drawerItems.addView(legacySourceCard);
+            refreshLegacySourceCard();
+        }
         DesignDrawerItemBinding export = DesignDrawerItemBinding.inflate(getLayoutInflater(), drawerItems, false);
         export.getRoot().setStrokeWidth(0);
         export.imgIcon.setImageResource(R.drawable.ic_mtrl_export);
@@ -482,6 +737,7 @@ public final class Game3DEditorActivity extends GodotActivity {
         state.putString(STATE_EXPORT_STAGE, preparedExportName);
         state.putInt(STATE_ACTIVE_SCENE, activeSceneId);
         state.putInt(STATE_BLOCK_SCENE, pendingBlockSceneId);
+        state.putInt(STATE_MODEL_SCENE, pendingModelScene);
         super.onSaveInstanceState(state);
     }
 
@@ -504,10 +760,12 @@ public final class Game3DEditorActivity extends GodotActivity {
         // Build one validated, immutable private ZIP before offering a destination. No subsequent
         // editor selection or save can change the bytes associated with this picker request.
         Context context = getApplicationContext();
-        EXPORT_IO.execute(() -> prepareExport(context, projectId, source, collection));
+        var snapshot = collection ? scenes.copy() : null;
+        EXPORT_IO.execute(() -> prepareExport(context, projectId, source, snapshot));
     }
 
-    private void prepareExport(Context context, String projectId, Path savedSource, boolean collection) {
+    private void prepareExport(Context context, String projectId, Path savedSource, GameSourceProject3d snapshot) {
+        String sourceError = null;
         File zip = null;
         int failure = R.string.game_3d_export_failed;
         boolean built = false;
@@ -515,8 +773,11 @@ public final class Game3DEditorActivity extends GodotActivity {
             String token = UUID.randomUUID().toString().replace("-", "");
             zip = Files.createFile(context.getCacheDir().toPath()
                     .resolve("game3d-prepared-" + token + ".zip")).toFile();
-            if (collection) {
-                GodotSceneCollectionArchive.write(zip.toPath(), savedSource, context.getAssets()::open);
+            if (snapshot != null) {
+                var runtime = new Game3DSceneCollection();
+                if (!runtime.load(snapshot.runtimeCollection())) throw new GodotProjectArchive.InvalidSceneException();
+                GodotSceneCollectionArchive.write(zip.toPath(), runtime, context.getAssets()::open,
+                        savedSource.getParent(), context.getCacheDir().toPath());
             } else {
                 GodotProjectArchive.write(zip.toPath(), savedSource, context.getAssets()::open);
             }
@@ -527,6 +788,8 @@ public final class Game3DEditorActivity extends GodotActivity {
             failure = R.string.game_3d_export_save_first;
         } catch (GodotProjectArchive.InvalidSceneException invalid) {
             failure = R.string.game_3d_export_invalid_scene;
+        } catch (IllegalArgumentException invalid) {
+            sourceError = invalid.getMessage();
         } catch (IOException | RuntimeException ignored) {
             // No external destination has been created yet.
         } finally {
@@ -534,12 +797,15 @@ public final class Game3DEditorActivity extends GodotActivity {
         }
         File prepared = built ? zip : null;
         int error = failure;
+        String scriptFailure = sourceError;
         runOnUiThread(() -> {
             EXPORT_WRITING.set(false);
             if (isFinishing() || isDestroyed()) {
                 if (prepared != null) prepared.delete();
             } else if (prepared != null) {
                 launchExportPicker(projectId, prepared);
+            } else if (scriptFailure != null) {
+                GameSourceDialog.showError(this, scriptFailure);
             } else {
                 Toast.makeText(this, error, Toast.LENGTH_LONG).show();
             }

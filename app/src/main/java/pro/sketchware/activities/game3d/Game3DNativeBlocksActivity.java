@@ -56,6 +56,7 @@ import pro.sketchware.editor.BlockView;
 /** Adapts Sketchware's native logic workspace to the typed, event-connected 3D program. */
 public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     public static final String EXTRA_PROGRAM = "program", EXTRA_OBJECTS = "objects", EXTRA_EVENT = "event";
+    public static final String EXTRA_CHARACTER_ID = "character_id";
     private static final String DRAFT = "3d_workbench_native_block_draft";
     private static final int NONE = -1, MAX_EDITABLE = 384;
     private static final Gson GSON = new Gson();
@@ -64,6 +65,7 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     private final Runnable hold = this::startDrag;
     private final int[] previewPos = new int[2];
     private final Map<Integer, String> objectNames = new LinkedHashMap<>();
+    private final Map<Integer, String> objectShapes = new LinkedHashMap<>();
     private final Map<String, Integer> otherRoots = new LinkedHashMap<>();
     private final List<Game3DBlockAstCodec.NativeBlock> otherBlocks = new ArrayList<>();
     private Game3DBlockAstCodec.Workspace original;
@@ -157,7 +159,13 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
                 JsonObject object = row.getAsJsonObject();
                 if (!object.has("id") || !object.has("name")) continue;
                 int id = object.get("id").getAsInt();
-                if (id > 0) objectNames.put(id, object.get("name").getAsString());
+                if (id > 0) {
+                    objectNames.put(id, object.get("name").getAsString());
+                    JsonElement shape = object.get("shape");
+                    if (shape != null && shape.isJsonPrimitive() && shape.getAsJsonPrimitive().isString()) {
+                        objectShapes.put(id, shape.getAsString());
+                    } else objectShapes.remove(id);
+                }
             }
         } else if (data.isJsonObject()) {
             for (var row : data.getAsJsonObject().entrySet()) {
@@ -189,8 +197,11 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         otherBlocks.addAll(remaining.values());
         for (var entry : lane.entrySet()) {
             var bean = entry.getValue();
-            BlockView block = new BlockView(this, entry.getKey(), bean.spec(), bean.type(), "", bean.opCode(),
-                    MaterialColors.harmonizeWithPrimary(this, bean.color()));
+            var currentDef = Game3DBlockCatalog.find(bean.opCode());
+            boolean retired = Game3DBlockCatalog.isRetired(bean.opCode());
+            BlockView block = new BlockView(this, entry.getKey(), retired ? currentDef.spec() : bean.spec(),
+                    bean.type(), "", bean.opCode(),
+                    MaterialColors.harmonizeWithPrimary(this, retired ? currentDef.color() : bean.color()));
             pane.a(block, 0, 0);
             bindWorkspace(block);
         }
@@ -201,7 +212,7 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
                 View slot = argumentView(block, i);
                 String value = bean.parameters().get(i);
                 if (slot instanceof BlockMenuItem menu) {
-                    if (value.startsWith("@")) {
+                    if (reporterReference(bean, i)) {
                         BlockView reporter = pane.a(Integer.parseInt(value.substring(1)));
                         if (reporter != null) block.a(menu, reporter);
                     } else {
@@ -227,11 +238,22 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
             lane.put(id, found);
             transferLane(found.subStack1(), source, lane);
             transferLane(found.subStack2(), source, lane);
-            for (String value : found.parameters()) {
-                if (value.startsWith("@")) transferLane(Integer.parseInt(value.substring(1)), source, lane);
+            for (int i = 0; i < found.parameters().size(); i++) {
+                if (reporterReference(found, i)) {
+                    transferLane(Integer.parseInt(found.parameters().get(i).substring(1)), source, lane);
+                }
             }
             id = found.nextBlock();
         }
+    }
+
+    private static boolean reporterReference(Game3DBlockAstCodec.NativeBlock block, int argument) {
+        var def = Game3DBlockCatalog.find("ifElse".equals(block.opCode()) ? "if" : block.opCode());
+        if (def == null || argument >= def.arity()) return false;
+        var kind = def.arguments().get(argument);
+        return (kind == Game3DBlockCatalog.ArgumentKind.BOOLEAN_EXPRESSION
+                || kind == Game3DBlockCatalog.ArgumentKind.NUMBER_EXPRESSION)
+                && block.parameters().get(argument).startsWith("@");
     }
 
     private void setupPalette() {
@@ -258,10 +280,13 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
             template.setOnClickListener(v -> tapTemplate(template));
             template.setOnTouchListener(this::touchBlock);
             applyDefaults(template, def);
+            template.k();  // Reposition child labels after applying the dropdown widths.
         }
     }
 
     private String spoken(Game3DBlockCatalog.BlockDef def) {
+        if ("add_source".equals(def.op())) return "Add Source";
+
         return def.spec().replaceAll("%[a-z]+(?:\\.[a-zA-Z0-9]+)?", "valor");
     }
 
@@ -482,6 +507,10 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     private void tapArgument(BlockView block, float x, float y) {
         var def = definition(block);
         if (def == null) return;
+        if ("add_source".equals(def.op()) && argumentView(block, 0) instanceof BlockMenuItem code) {
+            editArgument(block, 0, code, Game3DBlockCatalog.ArgumentKind.CODE_SOURCE);
+            return;
+        }
         for (int i = 0; i < def.arity(); i++) {
             if (argumentView(block, i) instanceof BlockMenuItem menu && x >= menu.getX()
                     && x <= menu.getX() + menu.getWidth() && y >= menu.getY() && y <= menu.getY() + menu.getHeight()) {
@@ -492,11 +521,38 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     }
 
     private void editArgument(BlockView block, int index, BlockMenuItem menu, Game3DBlockCatalog.ArgumentKind kind) {
+        if (kind == Game3DBlockCatalog.ArgumentKind.CODE_SOURCE) {
+            var targets = objectNames.entrySet().stream()
+                    .filter(entry -> acceptsObject("move_xyz", entry.getKey()))
+                    .map(entry -> new GameSourceDialog.Target(entry.getKey(), entry.getValue())).toList();
+            var worldIds = new java.util.HashSet<Integer>();
+            for (var entry : objectNames.keySet()) if (acceptsObject("move_xyz", entry)) worldIds.add(entry);
+            GameSourceDialog.showBlock(this, literal(menu), targets, code -> {
+                GameSource3d.compile(code, worldIds);
+                changeLiteral(block, index, menu, code);
+            });
+            return;
+        }
         if (kind == Game3DBlockCatalog.ArgumentKind.OBJECT_ID) {
-            if (objectNames.isEmpty()) { toast("Adicione um objeto à cena primeiro."); return; }
-            var ids = new ArrayList<>(objectNames.keySet());
+            var def = definition(block);
+            if (Game3DBlockCatalog.isRetired(def.op())) {
+                toast("Bloco legado. Remova-o e componha a lógica com os blocos atuais.");
+                return;
+            }
+            String shape = Game3DBlockCatalog.requiredObjectShape(def.op());
+            List<Integer> ids = objectNames.keySet().stream().filter(id -> acceptsObject(def.op(), id)).toList();
+            if (ids.isEmpty()) {
+                toast(switch (shape == null ? "" : shape) {
+                    case "hud_joystick" -> "Adicione um Joystick à cena primeiro.";
+                    case "hud_button" -> "Adicione um Botão à cena primeiro.";
+                    case "character" -> "Adicione um Personagem à cena primeiro.";
+                    default -> "Adicione um objeto à cena primeiro.";
+                });
+                return;
+            }
             String[] labels = ids.stream().map(id -> objectNames.get(id) + " (#" + id + ")").toArray(String[]::new);
-            new MaterialAlertDialogBuilder(this).setTitle("Objeto da cena").setItems(labels, (dialog, position) ->
+            new MaterialAlertDialogBuilder(this).setTitle(objectSelectionLabel(shape))
+                    .setItems(labels, (dialog, position) ->
                     changeLiteral(block, index, menu, Integer.toString(ids.get(position)))).show();
             return;
         }
@@ -568,12 +624,31 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         return menu.U == null ? "" : menu.U.toString();
     }
 
+    private boolean acceptsObject(String op, int id) {
+        return objectNames.containsKey(id) && Game3DBlockCatalog.acceptsObjectShape(op, objectShapes.get(id));
+    }
+
+    private String objectSelectionLabel(String requiredShape) {
+        return switch (requiredShape == null ? "" : requiredShape) {
+            case "hud_joystick" -> "Selecionar joystick";
+            case "hud_button" -> "Selecionar botão";
+            case "character" -> "Selecionar personagem";
+            default -> getString(R.string.game_3d_block_select_object);
+        };
+    }
+
     private void setLiteral(BlockView block, int index, BlockMenuItem menu, String value) {
         var def = definition(block);
         String display = value;
         if (def != null && index < def.arity() && def.arguments().get(index) == Game3DBlockCatalog.ArgumentKind.OBJECT_ID) {
-            try { display = objectNames.getOrDefault(Integer.parseInt(value), "#" + value); }
-            catch (NumberFormatException missing) { display = "Objeto"; }
+            String shape = Game3DBlockCatalog.requiredObjectShape(def.op());
+            if (Game3DBlockCatalog.ArgumentKind.OBJECT_ID.acceptsNativeLiteral(value)) {
+                int id = Integer.parseInt(value);
+                display = acceptsObject(def.op(), id) ? objectNames.get(id) : "Objeto indisponível";
+            } else display = objectSelectionLabel(shape);
+        }
+        if (def != null && index < def.arity() && def.arguments().get(index) == Game3DBlockCatalog.ArgumentKind.CODE_SOURCE) {
+            display = value.isBlank() ? "Editar código" : "Código definido";
         }
         menu.setArgValue(display);
         // BlockMenuItem normally reads back its displayed label. Serialization below reads this typed value.
@@ -614,17 +689,22 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         clearDrag(true);
         try {
             var workspace = snapshot();
-            JsonObject program = Game3DBlockAstCodec.encode(workspace);
             for (var block : workspace.blocks()) {
                 var def = Game3DBlockCatalog.find("ifElse".equals(block.opCode()) ? "if" : block.opCode());
+                String requiredShape = Game3DBlockCatalog.requiredObjectShape(def.op());
                 for (int i = 0; i < def.arity(); i++) {
-                    if (def.arguments().get(i) == Game3DBlockCatalog.ArgumentKind.OBJECT_ID
-                            && !objectNames.containsKey(Integer.parseInt(block.parameters().get(i)))) {
-                        throw new IllegalArgumentException("Selecione um objeto que exista nesta cena.");
+                    var kind = def.arguments().get(i);
+                    if (kind != Game3DBlockCatalog.ArgumentKind.OBJECT_ID) continue;
+                    String value = block.parameters().get(i);
+                    if (!kind.acceptsNativeLiteral(value) || !acceptsObject(def.op(), Integer.parseInt(value))) {
+                        throw new IllegalArgumentException(objectSelectionLabel(requiredShape) + " nesta cena.");
                     }
                 }
             }
-            setResult(RESULT_OK, new Intent().putExtra(EXTRA_PROGRAM, program.toString()));
+            JsonObject program = Game3DBlockAstCodec.encode(workspace);
+            String serialized = program.toString();
+            if (serialized.length() > 180_000) throw new IllegalArgumentException("Programa de blocos grande demais.");
+            setResult(RESULT_OK, new Intent().putExtra(EXTRA_PROGRAM, serialized));
             finish();
         } catch (RuntimeException invalid) {
             new MaterialAlertDialogBuilder(this).setTitle("Revise os blocos")

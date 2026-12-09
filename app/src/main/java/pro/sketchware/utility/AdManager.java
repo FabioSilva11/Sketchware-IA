@@ -72,7 +72,8 @@ public final class AdManager {
                 // Neither 3D workbench screen shows ads. Do not start the ad SDK while opening
                 // the isolated renderer or the native blocks editor.
                 if (activity instanceof pro.sketchware.activities.game3d.Game3DEditorActivity
-                        || activity instanceof pro.sketchware.activities.game3d.Game3DNativeBlocksActivity) return;
+                        || activity instanceof pro.sketchware.activities.game3d.Game3DNativeBlocksActivity
+                        || activity instanceof pro.sketchware.activities.game3d.Game3DPreviewActivity) return;
                 RESUMED.add(activity);
                 ensureInitialized();
                 for (BannerSlot slot : new ArrayList<>(BANNERS.values())) {

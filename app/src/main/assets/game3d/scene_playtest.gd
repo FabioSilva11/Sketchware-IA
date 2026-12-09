@@ -6,6 +6,7 @@ const Renderer = preload("editor_scene_renderer.gd")
 const Demo = preload("demo_3d.tscn")
 const BlockProgram = preload("scene_block_program.gd")
 const ModelLoader = preload("glb_static_model_loader.gd")
+const MAX_TRIGGER_TRANSITIONS := 16
 const DIRECTIONS := {
 	"north": Vector3.FORWARD, "east": Vector3.RIGHT,
 	"south": Vector3.BACK, "west": Vector3.LEFT,
@@ -22,7 +23,16 @@ var _defined_program := {}
 var _program = BlockProgram.new()
 var _program_active := false
 var _solid_states := {}
+var _dynamic_boxes := {}
 var _prepared_models: Node3D
+var _character_id := 0
+var _joystick_id := 0
+var _button_id := 0
+var _joystick_frame := Vector2.ZERO
+var _button_frame := false
+var _trigger_area: Area3D
+var _trigger_anchor: Node3D
+var _trigger_events: Array[String] = []
 
 ## Default to the saved document program. Explicit override remains useful for
 ## authored runtime tests; null means use the document and {} disables blocks.
@@ -33,14 +43,9 @@ func configure(document: Dictionary, typed_program: Variant = null, asset_resolv
 	var validator := Graph.new()
 	if not validator.load_snapshot(document):
 		return _reject("Documento da cena 3D inválido.")
+	if typed_program != null and not validator.set_program(typed_program):
+		return _reject("Programa de blocos da cena inválido.")
 	var state := validator.snapshot()
-	if typed_program != null:
-		var ids := {}
-		for item: Dictionary in state.objects:
-			ids[item.id] = true
-		var block_validator := BlockProgram.new()
-		if not block_validator.validate_schema(typed_program, func(id: int) -> bool: return ids.has(id)):
-			return _reject(block_validator.last_error)
 
 	var models := {}
 	for item: Dictionary in state.objects:
@@ -55,12 +60,13 @@ func configure(document: Dictionary, typed_program: Variant = null, asset_resolv
 		_prepared_models.free()
 	_prepared_models = null
 	renderer = Renderer.new()
+	renderer.set_editor_markers(false)
 	if not prepared.is_empty():
 		_prepared_models = prepared.world
 		renderer = prepared.renderer
 		add_child(_prepared_models)
 	_state = state
-	_defined_program = state.get("program", {}) if typed_program == null else typed_program.duplicate(true)
+	_defined_program = state.get("program", {})
 	return true
 
 func _reject(message: String) -> bool:
@@ -92,6 +98,7 @@ func _stage_models(records: Array, models: Dictionary, source: Callable) -> Dict
 		assets[digest] = data
 
 	var staged := Renderer.new()
+	staged.set_editor_markers(false)
 	var world := Node3D.new()
 	world.name = "PreparedModels"
 	var loaded_assets := {}
@@ -132,44 +139,229 @@ func _ready() -> void:
 	_has_goal = _state.goal != null
 	actor.fixture_play = false
 	actor.playtest_has_goal = _has_goal
-	var control_program: Array[Dictionary] = [{"event":"physics","op":"move","value":4.5},
-		{"event":"physics","op":"jump","value":6.7},
-		{"event":"portal","op":"finish","value":0}]
-	actor.blocks = control_program
 	if _has_goal:
 		var xyz: Array = _state.goal
 		actor.get_node("Portal").position = Vector3(xyz[0], xyz[1] + 0.94, xyz[2])
-	add_child(actor)
 	if _prepared_models == null:
 		renderer.rebuild(self, _state.objects)
+	_bind_authored_character()
+	var fixture_commands: Array[Dictionary] = []
+	if _has_goal:
+		fixture_commands.append({"event":"portal","op":"finish","value":0})
+	actor.blocks = fixture_commands
+	add_child(actor)
+	var button_name := "Ação"
 	for record: Dictionary in _state.objects:
-		_create_solid(record)
+		if record.shape == "hud_joystick":
+			if record.active and record.visible:
+				_joystick_id = record.id
+		elif record.shape == "hud_button":
+			if record.active and record.visible:
+				_button_id = record.id
+				button_name = record.name
+		elif record.shape == "camera":
+			if record.active and record.visible:
+				actor.configure_authored_camera(renderer.get_node(record.id))
+		elif record.shape == "trigger_box":
+			if record.active and record.visible:
+				_create_authored_trigger(record)
+		elif record.shape == "physics_box":
+			if record.active and record.visible:
+				_create_dynamic_box(record)
+		else:
+			_create_solid(record)
+	actor.configure_authored_hud(_joystick_id > 0, _button_id > 0, button_name)
 	actor.restarted.connect(_on_restart)
 	actor.completed.connect(_on_goal)
 	loaded = true
 	_on_restart()
 
+func _bind_authored_character() -> void:
+	# The standalone demo keeps its own player; authored scenes have none unless
+	# the user actually adds a controllable Personagem to the scene.
+	var body := actor.get_node("Player") as CharacterBody3D
+	for record: Dictionary in _state.objects:
+		if record.shape != "character":
+			continue
+		_character_id = record.id
+		if not record.active or not record.visible:
+			break
+		var anchor: Node3D = renderer.get_node(record.id)
+		var visual := anchor.get_node_or_null("Shape") as MeshInstance3D
+		if visual == null:
+			break
+		var baked: Transform3D = Transform3D(anchor.basis, Vector3.ZERO) * visual.transform
+		var hull := visual.mesh.create_convex_shape()
+		if hull == null:
+			break
+		var points: PackedVector3Array = hull.points
+		for i in range(points.size()):
+			points[i] = baked * points[i]
+		var actual_shape := ConvexPolygonShape3D.new()
+		actual_shape.points = points
+		(body.get_node("Mesh") as MeshInstance3D).mesh = visual.mesh
+		(body.get_node("Mesh") as Node3D).transform = baked
+		(body.get_node("Collision") as CollisionShape3D).shape = actual_shape
+		body.position = _authored_spawn_position(record, anchor.position)
+		anchor.hide()
+		return
+	actor.remove_child(body)
+	body.free()
+
+func _authored_spawn_position(character: Dictionary, fallback: Vector3) -> Vector3:
+	var spawn_id: int = character.get("spawn_point_id", 0)
+	if spawn_id <= 0:
+		return fallback
+	for record: Dictionary in _state.objects:
+		if record.id != spawn_id or record.shape != "spawn_point":
+			continue
+		if not record.active or not record.visible:
+			return fallback
+		var marker: Node3D = renderer.get_node(spawn_id)
+		if marker == null:
+			return fallback
+		var demo_world := global_transform * actor.transform
+		var start: Vector3 = demo_world.affine_inverse() * marker.global_position
+		return start if start.is_finite() else fallback
+	return fallback
+
+func _runtime_object(id: int) -> Node3D:
+	if id == _character_id and is_instance_valid(actor.player):
+		return actor.player
+	var body: RigidBody3D = _dynamic_boxes.get(id, {}).get("body")
+	if is_instance_valid(body):
+		return body
+	return renderer.get_node(id)
+
+func _create_dynamic_box(record: Dictionary) -> void:
+	var anchor: Node3D = renderer.get_node(record.id)
+	if anchor == null:
+		return
+	var dimensions := Vector3(record.scale[0], record.scale[1], record.scale[2])
+	var pose := global_transform.affine_inverse() * anchor.global_transform
+	if not dimensions.is_finite() or minf(dimensions.x, minf(dimensions.y, dimensions.z)) <= 0.0 or not pose.is_finite():
+		return
+	pose.basis = pose.basis.orthonormalized()
+	var body := RigidBody3D.new()
+	body.name = "PhysicsBox_%d" % record.id
+	body.transform = pose
+	body.mass = float(record.rigid_body.mass)
+	body.gravity_scale = 1.0 if record.rigid_body.gravity else 0.0
+	var shape := BoxShape3D.new()
+	shape.size = dimensions
+	var collider := CollisionShape3D.new()
+	collider.shape = shape
+	body.add_child(collider)
+	var mesh := BoxMesh.new()
+	mesh.size = dimensions
+	var paint := StandardMaterial3D.new()
+	paint.albedo_color = Color("#626cdb")
+	mesh.material = paint
+	var visual := MeshInstance3D.new()
+	visual.mesh = mesh
+	body.add_child(visual)
+	add_child(body)
+	_dynamic_boxes[record.id] = {"body": body, "home": pose}
+
 func _physics_process(_delta: float) -> void:
+	_joystick_frame = actor.authored_joystick()
+	_button_frame = actor.consume_authored_button()
+	var transitions := _trigger_events
+	_trigger_events = []
 	if _program_active and not actor.finished:
-		if not _program.run_event("update"):
+		if not _run_frame_events(transitions):
 			_program_active = false
 			actor.show_program_message("Blocos pausados: " + _program.last_error)
 		else:
 			_sync_solid_positions()
+	_sync_authored_trigger()
+	actor.sync_authored_camera()
+
+func _run_frame_events(transitions: Array[String]) -> bool:
+	for event: String in transitions:
+		if not _program.run_event(event):
+			return false
+	return _program.run_event("update") and (not _button_frame or _program.run_event("button_press"))
+
+func _create_authored_trigger(record: Dictionary) -> void:
+	var anchor: Node3D = renderer.get_node(record.id)
+	if anchor == null:
+		return
+	var dimensions := Vector3(record.scale[0], record.scale[1], record.scale[2])
+	var pose := global_transform.affine_inverse() * anchor.global_transform
+	if not dimensions.is_finite() or dimensions.x <= 0.0 or dimensions.y <= 0.0 or dimensions.z <= 0.0 or not pose.is_finite():
+		return
+	pose.basis = pose.basis.orthonormalized()
+	var area := Area3D.new()
+	area.collision_layer = 0
+	area.monitorable = false
+	area.monitoring = is_instance_valid(actor.player)
+	area.collision_mask = actor.player.collision_layer if area.monitoring else 0
+	area.transform = pose
+	var box := BoxShape3D.new()
+	box.size = dimensions
+	var shape := CollisionShape3D.new()
+	shape.shape = box
+	area.add_child(shape)
+	_trigger_anchor = anchor
+	_trigger_area = area
+	area.body_entered.connect(_queue_trigger.bind("trigger_enter"))
+	area.body_exited.connect(_queue_trigger.bind("trigger_exit"))
+	add_child(area)
+
+func _queue_trigger(body: Node3D, event: String) -> void:
+	if is_instance_valid(actor.player) and body == actor.player and _trigger_events.size() < MAX_TRIGGER_TRANSITIONS:
+		_trigger_events.append(event)
+
+func _sync_authored_trigger() -> void:
+	if not is_instance_valid(_trigger_area) or not is_instance_valid(_trigger_anchor):
+		return
+	var pose := global_transform.affine_inverse() * _trigger_anchor.global_transform
+	if pose.is_finite():
+		pose.basis = pose.basis.orthonormalized()
+		if not _trigger_area.transform.is_equal_approx(pose):
+			_trigger_area.transform = pose
+
+func _read_authored_input(op: String, id: int) -> Variant:
+	match op:
+		"joystick_x": return _joystick_frame.x if id == _joystick_id else 0.0
+		"joystick_y": return _joystick_frame.y if id == _joystick_id else 0.0
+		"button_pressed": return id == _button_id and _button_frame
+	return null
 
 func _create_solid(record: Dictionary) -> void:
 	var obj: Node3D = renderer.get_node(record.id)
-	# Importing static graphics does not create an unreviewed collision hull.
-	if obj == null or not obj.is_visible_in_tree() or record.shape in ["group", "model"]:
+	if record.shape == "collider_box":
+		if obj != null and record.active and record.visible:
+			_create_authored_box(record, obj)
 		return
-	var visual := obj.get_node_or_null("Shape") as MeshInstance3D
-	if visual == null:
+	if obj == null or not obj.is_visible_in_tree() or record.shape in ["group", "character", "camera", "point_light", "spawn_point", "world_text", "particles_3d"]:
 		return
-	var hull := visual.mesh.create_convex_shape()
-	if hull == null:
-		return
-	var points := hull.points
-	var relative := global_transform.affine_inverse() * visual.global_transform
+	var points: PackedVector3Array
+	var relative: Transform3D
+	if record.shape == "model":
+		# Legacy GLBs remain decorative; only the author can enable a static box.
+		if not record.has("box_collider") or obj.get_node_or_null("ImportedModel") == null:
+			return
+		var center: Array = record.box_collider.center
+		var size: Array = record.box_collider.size
+		var midpoint := Vector3(center[0], center[1], center[2])
+		var half := 0.5 * Vector3(size[0], size[1], size[2])
+		points = PackedVector3Array()
+		for x: float in [-1.0, 1.0]:
+			for y: float in [-1.0, 1.0]:
+				for z: float in [-1.0, 1.0]:
+					points.append(midpoint + half * Vector3(x, y, z))
+		relative = global_transform.affine_inverse() * obj.global_transform
+	else:
+		var visual := obj.get_node_or_null("Shape") as MeshInstance3D
+		if visual == null:
+			return
+		var hull := visual.mesh.create_convex_shape()
+		if hull == null:
+			return
+		points = hull.points
+		relative = global_transform.affine_inverse() * visual.global_transform
 	if not relative.is_finite():
 		return
 	for i in range(points.size()):
@@ -187,6 +379,23 @@ func _create_solid(record: Dictionary) -> void:
 	_solid_states[record.id] = {"body": solid, "original": obj.global_position}
 	solid_count += 1
 
+func _create_authored_box(record: Dictionary, anchor: Node3D) -> void:
+	var dimensions := Vector3(record.scale[0], record.scale[1], record.scale[2])
+	var pose := global_transform.affine_inverse() * anchor.global_transform
+	if not dimensions.is_finite() or dimensions.x <= 0.0 or dimensions.y <= 0.0 or dimensions.z <= 0.0 or not pose.is_finite():
+		return
+	pose.basis = pose.basis.orthonormalized()
+	var box := BoxShape3D.new()
+	box.size = dimensions
+	var body := StaticBody3D.new()
+	body.transform = pose
+	var collider := CollisionShape3D.new()
+	collider.shape = box
+	body.add_child(collider)
+	add_child(body)
+	_solid_states[record.id] = {"body": body, "original": anchor.global_position, "offset": pose.origin}
+	solid_count += 1
+
 func _sync_solid_positions() -> void:
 	for id: int in _solid_states:
 		var entry: Dictionary = _solid_states[id]
@@ -196,23 +405,39 @@ func _sync_solid_positions() -> void:
 		var delta: Vector3 = obj.global_position - entry.original
 		if not delta.is_finite():
 			continue
-		var moved: Vector3 = global_basis.inverse() * delta
+		var moved: Vector3 = entry.get("offset", Vector3.ZERO) + global_basis.inverse() * delta
 		var body: StaticBody3D = entry.body
 		if not body.position.is_equal_approx(moved):
 			body.position = moved
 
 func _on_restart() -> void:
+	_joystick_frame = Vector2.ZERO
+	_button_frame = false
+	_trigger_events.clear()
 	for record: Dictionary in _state.objects:
 		var obj: Node3D = renderer.get_node(record.id)
 		if obj != null:
 			obj.position = Vector3(record.position[0], record.position[1], record.position[2])
-	_program_active = not _defined_program.is_empty() and _program.configure(_defined_program, renderer.get_node)
+			if record.shape == "particles_3d":
+				var emitter := obj.get_node_or_null("Particles") as CPUParticles3D
+				if emitter != null:
+					emitter.restart()
+	for entry: Dictionary in _dynamic_boxes.values():
+		var body: RigidBody3D = entry.body
+		body.transform = entry.home
+		body.linear_velocity = Vector3.ZERO
+		body.angular_velocity = Vector3.ZERO
+		body.sleeping = false
+		body.reset_physics_interpolation()
+	_program_active = not _defined_program.is_empty() and _program.configure(_defined_program, _runtime_object, _character_id, _read_authored_input)
 	_execute("start")
 	if _program_active and not _program.run_event("start"):
 		_program_active = false
 	if not _defined_program.is_empty() and not _program_active:
 		actor.show_program_message("Blocos pausados: " + _program.last_error)
 	_sync_solid_positions()
+	_sync_authored_trigger()
+	actor.sync_authored_camera()
 
 func _on_goal() -> void:
 	_execute("goal")
@@ -221,6 +446,8 @@ func _execute(key: String) -> void:
 	for block: Dictionary in _state.scripts.get(key, []):
 		match block.op:
 			"move":
+				if not is_instance_valid(actor.player):
+					continue
 				var motion: Vector3 = DIRECTIONS[block.arg]
 				if not actor.player.test_move(actor.player.global_transform, motion):
 					actor.player.global_position += motion

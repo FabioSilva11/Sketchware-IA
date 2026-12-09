@@ -49,8 +49,13 @@ public class Game3DModelAssetsTest {
         assertEquals("novo nome", second.displayName());
         assertEquals(imported.id(), second.id());
         try (var actual = Files.list(imported.path().getParent())) {
-            assertEquals(1, actual.count());
+            assertEquals(java.util.Set.of(imported.id() + ".glb", imported.id() + ".name"),
+                    actual.map(path -> path.getFileName().toString()).collect(java.util.stream.Collectors.toSet()));
         }
+        var reopened = new Game3DModelAssets(project).list();
+        assertEquals(1, reopened.size());
+        assertEquals(imported.id(), reopened.get(0).id());
+        assertEquals(imported.displayName(), reopened.get(0).displayName());
     }
 
     @Test public void rejectsMutatedMissingAndPathLikeIds() throws Exception {

@@ -129,7 +129,9 @@ final class GodotProjectArchive {
             JsonObject scene = parsed.getAsJsonObject();
             int version = wholeNumber(scene.get("version"), 4);
             if (version == 4) {
-                GodotSceneCollectionArchive.requirePortable(GodotSceneGraphValidator.parse(snapshot));
+                JsonObject graph = GodotSceneGraphValidator.parse(snapshot);
+                if (Game3DBlockAstCodec.hasAuthoringBlock(graph)) throw new InvalidSceneException();
+                GodotSceneCollectionArchive.requirePortable(graph);
                 return version;
             }
             JsonElement cubesValue = scene.get("cubes");

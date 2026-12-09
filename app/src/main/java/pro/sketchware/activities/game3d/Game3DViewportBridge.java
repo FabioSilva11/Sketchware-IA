@@ -14,7 +14,7 @@ final class Game3DViewportBridge extends GodotPlugin {
     private static final int MAX_DOCUMENT = 1024 * 1024;
     private static final SignalInfo DOCUMENT = new SignalInfo("document_changed", String.class, Integer.class, String.class, Integer.class);
     private static final SignalInfo COMMAND = new SignalInfo("viewport_command", String.class, String.class);
-    private static final Set<String> COMMANDS = Set.of("arm", "drop", "view", "focus", "grid", "preview", "move");
+    private static final Set<String> COMMANDS = Set.of("arm", "drop", "view", "focus", "grid", "preview", "move", "scale");
 
     interface Listener {
         void viewportReady();
@@ -22,16 +22,23 @@ final class Game3DViewportBridge extends GodotPlugin {
         void placementRequested(String coordinatesJson);
         void previewChanged(boolean active);
         void moveRequested(String documentId, int revision, int id, String coordinatesJson);
+        void scaleRequested(String documentId, int revision, int id, String coordinatesJson);
     }
 
     private record Frame(String json, int selection, String documentId, int revision) { }
 
+    private final Game3DModelAssets models;
     private final AtomicInteger revisions = new AtomicInteger();
     private volatile Frame current = new Frame("", 0, "", 0);
     private volatile Listener listener;
     private volatile boolean ready;
 
-    Game3DViewportBridge(Godot godot) { super(godot); }
+    Game3DViewportBridge(Godot godot, Game3DModelAssets models) {
+        super(godot);
+        this.models = models;
+    }
+
+    @UsedByGodot public byte[] model_bytes(String id) { return Game3DModelAssets.renderBytes(models, id); }
 
     @Override public String getPluginName() { return NAME; }
     @Override public Set<SignalInfo> getPluginSignals() { return Set.of(DOCUMENT, COMMAND); }
@@ -44,6 +51,15 @@ final class Game3DViewportBridge extends GodotPlugin {
     void publish(String json, int selection, String documentId) {
         if (json == null || json.length() > MAX_DOCUMENT || selection < 0
                 || documentId == null || documentId.isEmpty() || documentId.length() > 80) return;
+        // Only Android owns editable source. Godot receives the geometry projection;
+        // the dedicated preview uses GameSourceProject3d.runtimeScene instead.
+        if (json.contains("\"add_source\"")) {
+            var geometry = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+            if (Game3DBlockAstCodec.hasAuthoringBlock(geometry)) {
+                geometry.remove("program");
+                json = geometry.toString();
+            }
+        }
         Frame frame = new Frame(json, selection, documentId, revisions.incrementAndGet());
         current = frame;
         if (ready) emitDocument(frame);
@@ -92,6 +108,14 @@ final class Game3DViewportBridge extends GodotPlugin {
     }
 
     @UsedByGodot public void move_requested(String documentId, int revision, int id, String coordinates) {
+        requestTransform(documentId, revision, id, coordinates, false);
+    }
+
+    @UsedByGodot public void scale_requested(String documentId, int revision, int id, String coordinates) {
+        requestTransform(documentId, revision, id, coordinates, true);
+    }
+
+    private void requestTransform(String documentId, int revision, int id, String coordinates, boolean scale) {
         Listener target = listener;
         if (!ready || target == null || coordinates == null || coordinates.length() > 160
                 || !matches(documentId, revision, id)) return;
@@ -99,7 +123,8 @@ final class Game3DViewportBridge extends GodotPlugin {
             // The editor may have selected, switched scene, entered preview or detached
             // after Godot sent this callback but before Android got the UI thread.
             if (ready && listener == target && matches(documentId, revision, id)) {
-                target.moveRequested(documentId, revision, id, coordinates);
+                if (scale) target.scaleRequested(documentId, revision, id, coordinates);
+                else target.moveRequested(documentId, revision, id, coordinates);
             }
         });
     }

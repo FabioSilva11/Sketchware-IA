@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="game_3d_character_place">Toque no cenário para inserir o personagem. Você também pode arrastá-lo da paleta.</string>
+    <string name="game_3d_character_already_placed">A cena já tem um personagem controlável. Selecione o existente para editá-lo.</string>
+    <string name="game_3d_hud_already_placed">A cena já tem %1$s. Use a aba Objetos para editá-lo.</string>
+    <string name="game_3d_hud_place_error">Não foi possível adicionar o controle à interface do jogo.</string>
+    <string name="game_3d_hud_placed">%1$s adicionado à interface. Programe a ação nos blocos de Eventos.</string>
+</resources>

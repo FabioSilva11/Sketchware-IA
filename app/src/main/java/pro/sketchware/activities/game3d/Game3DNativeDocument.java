@@ -35,12 +35,21 @@ import java.util.Set;
 /** Native editor's v4 document. Mutate on a single controller thread. Never returns live JSON. */
 public final class Game3DNativeDocument {
     static final int HISTORY_LIMIT = 32;
-    private static final Map<String, String> LABELS = Map.of(
-            "cube", "Cubo", "sphere", "Esfera", "cylinder", "Cilindro", "capsule", "Cápsula",
-            "plane", "Plano", "cone", "Cone", "pyramid", "Pirâmide", "torus", "Toro", "platform",
-            "Plataforma", "group", "Grupo");
+    private static final Map<String, String> LABELS = Map.ofEntries(
+            Map.entry("cube", "Cubo"), Map.entry("sphere", "Esfera"), Map.entry("cylinder", "Cilindro"),
+            Map.entry("capsule", "Cápsula"), Map.entry("plane", "Plano"), Map.entry("cone", "Cone"),
+            Map.entry("pyramid", "Pirâmide"), Map.entry("torus", "Toro"), Map.entry("platform", "Plataforma"),
+            Map.entry("group", "Objeto vazio"), Map.entry("ramp", "Rampa"),
+            Map.entry("triangular_prism", "Prisma triangular"), Map.entry("hemisphere", "Hemisfério"),
+            Map.entry("character", "Personagem"), Map.entry("camera", "Câmera"),
+            Map.entry("world_text", "Texto 3D"), Map.entry("particles_3d", "Partículas 3D"), Map.entry("point_light", "Luz pontual"), Map.entry("collider_box", "Colisor de caixa"),
+            Map.entry("trigger_box", "Gatilho"),
+            Map.entry("spawn_point", "Ponto de início"),
+            Map.entry("physics_box", "Corpo físico (caixa)"),
+            Map.entry("hud_button", "Botão"),
+            Map.entry("hud_joystick", "Joystick"));
     private static final Set<String> UPDATABLE = Set.of("parent_id", "shape", "name", "tags", "active",
-            "visible", "locked", "position", "rotation", "scale");
+            "visible", "locked", "position", "rotation", "scale", "world_text", "emitter");
     private static final Set<String> LEGACY_SHAPES = Set.of("sphere", "cylinder", "platform");
 
     private JsonObject state = empty();
@@ -135,13 +144,26 @@ public final class Game3DNativeDocument {
 
     public int insert(String shape, double x, double y, double z) {
         if (shape == null || !LABELS.containsKey(shape)) return 0;
+        if ("physics_box".equals(shape)) return countShape(shape) >= PHYSICS_BOX_LIMIT ? 0
+                : insertObject(shape, LABELS.get(shape), null, x, y + 3.0, z);
+        if ("spawn_point".equals(shape) && hasShape(shape)) return 0;
+        if ("trigger_box".equals(shape) && hasShape(shape)) return 0;
+        if ("collider_box".equals(shape) && countShape(shape) >= BOX_COLLIDER_LIMIT) return 0;
+        if ("particles_3d".equals(shape) && countShape(shape) >= PARTICLE_EMITTER_LIMIT) return 0;
+        if ("camera".equals(shape)) return hasShape(shape) ? 0 : insertObject(shape, LABELS.get(shape), null, x, y + 3.0, z);
+        if ("point_light".equals(shape)) return countShape(shape) >= POINT_LIGHT_LIMIT ? 0
+                : insertObject(shape, LABELS.get(shape), null, x, y + 1.8, z);
+        if (isHudShape(shape)) {
+            if (hasShape(shape)) return 0;
+            return insertObject(shape, LABELS.get(shape), null, 0, 0, 0);
+        }
         return insertObject(shape, LABELS.get(shape), null, x, y, z);
     }
 
     /** Insert at a caller-chosen local position. The asset store verifies blob availability separately. */
     public int insertModel(String assetId, String name, double x, double y, double z) {
         if (!Game3DModelAssets.isAssetId(assetId)) return 0;
-        String finalName = name == null || name.isBlank() ? "Modelo 3D" : name.trim();
+        String finalName = name == null || name.trim().isEmpty() ? "Modelo 3D" : name.trim();
         return insertObject("model", finalName, assetId, x, y, z);
     }
 
@@ -156,6 +178,25 @@ public final class Game3DNativeDocument {
         if (id > Integer.MAX_VALUE) return 0;
         JsonObject inserted = record((int) id, shape, axes(x, y, z));
         inserted.addProperty("name", name);
+        if ("camera".equals(shape)) {
+            inserted.add("rotation", axes(-18, 0, 0));
+            inserted.addProperty("active", false);
+        }
+        if (isPointLight(inserted)) inserted.add("point_light", pointLight("#FFFFFF", 1.4, 6.0));
+        if (isPhysicsBox(inserted)) inserted.add("rigid_body", rigidBody(1.0, true));
+        if (isWorldText(inserted)) inserted.addProperty("world_text", "Texto");
+        if (isEmitter(inserted)) {
+            var emitter = new JsonObject();
+            emitter.addProperty("amount", 24);
+            emitter.addProperty("lifetime", 1.5);
+            emitter.addProperty("speed", 3.0);
+            emitter.addProperty("size", 0.16);
+            emitter.addProperty("color", "#FFAA40");
+            emitter.addProperty("gravity_y", -2.0);
+            emitter.addProperty("spread", 35.0);
+            emitter.addProperty("loop", true);
+            inserted.add("emitter", emitter);
+        }
         if (assetId != null) inserted.addProperty("asset_id", assetId);
         next.getAsJsonArray("objects").add(inserted);
         next.addProperty("next_id", id + 1);
@@ -184,17 +225,177 @@ public final class Game3DNativeDocument {
         return updateObject(id, patch);
     }
 
+    /** Null center and size remove the optional GLB collider. Coordinates are model-local. */
+    boolean setModelBoxCollider(int id, double[] center, double[] size) {
+        JsonObject next = snapshot();
+        JsonObject object = find(next, id);
+        if (object == null || locked(object) || !"model".equals(object.get("shape").getAsString())) return false;
+        if (center == null && size == null) {
+            object.remove("box_collider");
+        } else {
+            if (!xyz(center) || !xyz(size)) return false;
+            JsonObject box = new JsonObject();
+            box.add("center", axes(center));
+            box.add("size", axes(size));
+            object.add("box_collider", box);
+        }
+        return commit(next);
+    }
+
+    static boolean isHudShape(String shape) {
+        return "hud_button".equals(shape) || "hud_joystick".equals(shape);
+    }
+
+    static boolean isHudObject(JsonObject object) {
+        return object != null && isHudShape(object.get("shape").getAsString());
+    }
+
+    static boolean isCamera(JsonObject object) {
+        return object != null && "camera".equals(object.get("shape").getAsString());
+    }
+
+    static final int POINT_LIGHT_LIMIT = 4;
+    static final int BOX_COLLIDER_LIMIT = 24;
+    static final int PHYSICS_BOX_LIMIT = 8;
+    static final int PARTICLE_EMITTER_LIMIT = 8;
+
+    static boolean isEmitter(JsonObject object) {
+        return object != null && "particles_3d".equals(object.get("shape").getAsString());
+    }
+
+    static boolean isWorldText(JsonObject object) {
+        return object != null && "world_text".equals(object.get("shape").getAsString());
+    }
+
+    static boolean isPointLight(JsonObject object) {
+        return object != null && "point_light".equals(object.get("shape").getAsString());
+    }
+
+    static boolean isBoxCollider(JsonObject object) {
+        return object != null && "collider_box".equals(object.get("shape").getAsString());
+    }
+
+    static boolean isTrigger(JsonObject object) {
+        return object != null && "trigger_box".equals(object.get("shape").getAsString());
+    }
+
+    static boolean isSpawnPoint(JsonObject object) {
+        return object != null && "spawn_point".equals(object.get("shape").getAsString());
+    }
+
+    static boolean isPhysicsBox(JsonObject object) {
+        return object != null && "physics_box".equals(object.get("shape").getAsString());
+    }
+
+    private static JsonObject rigidBody(double mass, boolean gravity) {
+        var result = new JsonObject();
+        result.addProperty("mass", mass);
+        result.addProperty("gravity", gravity);
+        return result;
+    }
+
+    boolean setPhysicsBox(int id, double mass, boolean gravity) {
+        if (!Double.isFinite(mass) || mass < .1 || mass > 100) return false;
+        JsonObject next = snapshot();
+        JsonObject object = find(next, id);
+        if (!isPhysicsBox(object) || locked(object)) return false;
+        object.add("rigid_body", rigidBody(mass, gravity));
+        return commit(next);
+    }
+
+    boolean setSpawnPoint(int actorId, int markerId) {
+        JsonObject next = snapshot();
+        JsonObject actor = find(next, actorId);
+        if (actor == null || locked(actor) || !"character".equals(actor.get("shape").getAsString())) return false;
+        if (markerId == 0) actor.remove("spawn_point_id");
+        else {
+            if (markerId < 0 || !isSpawnPoint(find(next, markerId))) return false;
+            actor.addProperty("spawn_point_id", markerId);
+        }
+        return commit(next);
+    }
+
+    boolean isAssignedSpawnPoint(int id) {
+        if (!isSpawnPoint(find(state, id))) return false;
+        for (var item : state.getAsJsonArray("objects")) {
+            JsonObject object = item.getAsJsonObject();
+            if (object.has("spawn_point_id") && object.get("spawn_point_id").getAsInt() == id) return true;
+        }
+        return false;
+    }
+
+    private static JsonObject pointLight(String color, double energy, double range) {
+        var light = new JsonObject();
+        light.addProperty("color", color);
+        light.addProperty("energy", energy);
+        light.addProperty("range", range);
+        return light;
+    }
+
+    boolean setPointLight(int id, String color, double energy, double range) {
+        if (color == null || !color.matches("#[0-9A-Fa-f]{6}") || !Double.isFinite(energy) || energy < 0 || energy > 4
+                || !Double.isFinite(range) || range < .25 || range > 30) return false;
+        JsonObject next = snapshot();
+        JsonObject object = find(next, id);
+        if (!isPointLight(object) || locked(object)) return false;
+        object.add("point_light", pointLight(color.toUpperCase(java.util.Locale.ROOT), energy, range));
+        return commit(next);
+    }
+
+    boolean setCameraPreview(int id, boolean enabled) {
+        if (!isCamera(getObject(id))) return false;
+        JsonObject patch = new JsonObject();
+        patch.addProperty("active", enabled);
+        return updateObject(id, patch);
+    }
+
+    boolean hasCharacter() { return hasShape("character"); }
+
+    boolean hasShape(String shape) {
+        return countShape(shape) > 0;
+    }
+
+    int countShape(String shape) {
+        int count = 0;
+        for (var entry : state.getAsJsonArray("objects"))
+            if (shape.equals(entry.getAsJsonObject().get("shape").getAsString())) count++;
+        return count;
+    }
+
+    boolean setCharacterControls(int id, double speed, double jump) {
+        JsonObject next = snapshot();
+        JsonObject object = find(next, id);
+        if (object == null || locked(object) || !"character".equals(object.get("shape").getAsString())) return false;
+        JsonObject controls = new JsonObject();
+        controls.addProperty("speed", speed);
+        controls.addProperty("jump", jump);
+        object.add("character_controls", controls);
+        return commit(next);
+    }
+
     public boolean updateObject(int id, JsonObject patch) {
         if (patch == null || !UPDATABLE.containsAll(patch.keySet())) return false;
         JsonObject next = snapshot();
         JsonObject object = find(next, id);
         if (object == null || (locked(object) && !patch.keySet().equals(Set.of("locked")))) return false;
+        // Overlay widgets are scene-level objects; edits are limited to the visible
+        // editor properties instead of silently storing ineffective transforms.
+        if (isHudObject(object) && !Set.of("name", "active", "visible", "locked").containsAll(patch.keySet())) {
+            return false;
+        }
+        if (!isHudObject(object) && patch.has("shape") && patch.get("shape").isJsonPrimitive()
+                && isHudShape(patch.get("shape").getAsString())) return false;
+        if (patch.has("shape") && (isCamera(object) || isPointLight(object) || isBoxCollider(object) || isTrigger(object) || isSpawnPoint(object) || isPhysicsBox(object) || isWorldText(object) || isEmitter(object)
+                || (patch.get("shape").isJsonPrimitive()
+                && Set.of("camera", "point_light", "collider_box", "trigger_box", "spawn_point", "physics_box", "world_text", "particles_3d").contains(patch.get("shape").getAsString())))) return false;
         if (patch.has("parent_id")) {
             try {
                 int parent = (int) integer(patch.get("parent_id"), 0, Integer.MAX_VALUE);
                 if (parent != object.get("parent_id").getAsInt() && parent != 0) {
                     JsonObject target = find(next, parent);
-                    if (target == null || locked(target)) return false;
+                    if (target == null || isHudObject(target) || isCamera(target) || isPointLight(target)
+                            || isBoxCollider(target) || isTrigger(target) || isSpawnPoint(target) || isPhysicsBox(target)
+                            || locked(target)) return false;
                 }
             } catch (IllegalArgumentException failure) {
                 return false;
@@ -208,7 +409,11 @@ public final class Game3DNativeDocument {
     public int duplicate(int id) {
         JsonObject next = snapshot();
         JsonObject original = find(next, id);
-        if (original == null) return 0;
+        if (original == null || isHudObject(original) || isCamera(original) || isPointLight(original)
+                || isTrigger(original) || isSpawnPoint(original)) return 0;
+        if (isBoxCollider(original) && countShape("collider_box") >= BOX_COLLIDER_LIMIT) return 0;
+        if (isPhysicsBox(original) && countShape("physics_box") >= PHYSICS_BOX_LIMIT) return 0;
+        if (isEmitter(original) && countShape("particles_3d") >= PARTICLE_EMITTER_LIMIT) return 0;
         int parent = original.get("parent_id").getAsInt();
         if (parent != 0 && locked(find(next, parent))) return 0;
         Set<Integer> branch = branch(next, id);
@@ -229,6 +434,7 @@ public final class Game3DNativeDocument {
     }
 
     public boolean delete(int id) {
+        if (isAssignedSpawnPoint(id)) return false;
         JsonObject next = snapshot();
         if (find(next, id) == null) return false;
         Set<Integer> branch = branch(next, id);

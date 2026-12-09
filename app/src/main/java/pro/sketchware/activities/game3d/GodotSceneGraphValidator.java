@@ -37,7 +37,24 @@ final class GodotSceneGraphValidator {
             "active", "visible", "locked", "position", "rotation", "scale");
     private static final Set<String> MODEL_FIELDS = Set.of("id", "parent_id", "shape", "name", "tags",
             "active", "visible", "locked", "position", "rotation", "scale", "asset_id");
-    private static final Set<String> SHAPES = Set.of("cube", "sphere", "cylinder", "capsule", "plane", "cone", "pyramid", "torus", "platform", "group", "model");
+    private static final Set<String> MODEL_BOX_FIELDS = Set.of("id", "parent_id", "shape", "name", "tags",
+            "active", "visible", "locked", "position", "rotation", "scale", "asset_id", "box_collider");
+    private static final Set<String> CHARACTER_FIELDS = Set.of("id", "parent_id", "shape", "name", "tags",
+            "active", "visible", "locked", "position", "rotation", "scale", "character_controls");
+    private static final Set<String> POINT_LIGHT_FIELDS = Set.of("id", "parent_id", "shape", "name", "tags",
+            "active", "visible", "locked", "position", "rotation", "scale", "point_light");
+    private static final Set<String> POINT_LIGHT_CONFIG = Set.of("color", "energy", "range");
+    private static final int MAX_POINT_LIGHTS = 4;
+    private static final int MAX_BOX_COLLIDERS = 24;
+    private static final int MAX_PHYSICS_BOXES = 8;
+    private static final Set<String> EMITTER_FIELDS = Set.of("amount", "lifetime", "speed", "size", "color", "gravity_y", "spread", "loop");
+    private static final Set<String> RIGID_BODY_CONFIG = Set.of("mass", "gravity");
+    private static final java.util.regex.Pattern POINT_LIGHT_COLOR = java.util.regex.Pattern.compile("#[0-9A-Fa-f]{6}");
+    private static final Set<String> CHARACTER_CONTROLS = Set.of("speed", "jump");
+    private static final Set<String> BOX_FIELDS = Set.of("center", "size");
+    private static final Set<String> SHAPES = Set.of("cube", "sphere", "cylinder", "capsule", "plane", "cone", "pyramid", "torus", "platform", "group", "model", "ramp", "triangular_prism", "hemisphere", "character", "hud_button", "hud_joystick", "camera", "point_light", "collider_box", "trigger_box", "spawn_point", "physics_box", "world_text", "particles_3d");
+    private static final Set<String> HUD_SHAPES = Set.of("hud_button", "hud_joystick");
+    private static final Set<String> ROOT_LEAF_SINGLETONS = Set.of("character", "hud_button", "hud_joystick", "camera", "trigger_box", "spawn_point");
     private static final Set<String> DIRECTIONS = Set.of("north", "east", "south", "west");
 
     private GodotSceneGraphValidator() {}
@@ -68,15 +85,85 @@ final class GodotSceneGraphValidator {
         JsonArray entries = array(scene.get("objects"));
         require(entries.size() <= MAX_OBJECTS);
         Map<Long, Long> parents = new HashMap<>();
+        Map<Long, String> shapes = new HashMap<>();
+        Set<String> singletonShapes = new HashSet<>();
+        int pointLights = 0;
+        int boxColliders = 0;
+        int physicsBoxes = 0;
+        int emitters = 0;
+        long spawnTarget = 0;
         for (JsonElement entry : entries) {
             JsonObject node = object(entry);
             String shape = string(node.get("shape"));
             boolean model = "model".equals(shape);
-            require(SHAPES.contains(shape) && node.keySet().equals(model ? MODEL_FIELDS : OBJECT_FIELDS));
+            boolean hasBox = model && node.has("box_collider");
+            boolean character = "character".equals(shape);
+            boolean hasControls = character && node.has("character_controls");
+            boolean hasSpawn = character && node.has("spawn_point_id");
+            boolean pointLight = "point_light".equals(shape);
+            boolean physicsBox = "physics_box".equals(shape);
+            boolean worldText = "world_text".equals(shape);
+            boolean particleEmitter = "particles_3d".equals(shape);
+            Set<String> fields = hasBox ? MODEL_BOX_FIELDS : model ? MODEL_FIELDS
+                    : hasControls ? CHARACTER_FIELDS : pointLight ? POINT_LIGHT_FIELDS : OBJECT_FIELDS;
+            require(SHAPES.contains(shape) && node.size() == fields.size() + (hasSpawn ? 1 : 0) + (physicsBox || worldText || particleEmitter ? 1 : 0)
+                    && node.keySet().containsAll(fields));
+            if (hasSpawn) spawnTarget = integer(node.get("spawn_point_id"), 1, MAX_ID);
+            if (particleEmitter) {
+                require(++emitters <= Game3DNativeDocument.PARTICLE_EMITTER_LIMIT);
+                JsonObject emitter = object(node.get("emitter"));
+                require(emitter.keySet().equals(EMITTER_FIELDS));
+                require(POINT_LIGHT_COLOR.matcher(string(emitter.get("color"))).matches());
+                integer(emitter.get("amount"), 1, 96);
+                number(emitter.get("lifetime"), 0.1, 6);
+                number(emitter.get("speed"), 0, 20);
+                number(emitter.get("size"), 0.02, 1);
+                number(emitter.get("gravity_y"), -30, 30);
+                number(emitter.get("spread"), 0, 180);
+                require(primitive(emitter.get("loop")).isBoolean());
+            }
+            if (worldText) {
+                String caption = label(node.get("world_text"), 80);
+                require(caption.codePoints().noneMatch(code -> (code >= 0xD800 && code <= 0xDFFF)
+                        || code == 0x2028 || code == 0x2029));
+            }
+            if (physicsBox) {
+                JsonObject body = object(node.get("rigid_body"));
+                require(body.keySet().equals(RIGID_BODY_CONFIG));
+                number(body.get("mass"), 0.1, 100);
+                require(primitive(body.get("gravity")).isBoolean());
+            }
+            if (pointLight) {
+                JsonObject light = object(node.get("point_light"));
+                require(light.keySet().equals(POINT_LIGHT_CONFIG));
+                require(POINT_LIGHT_COLOR.matcher(string(light.get("color"))).matches());
+                number(light.get("energy"), 0, 4);
+                number(light.get("range"), 0.25, 30);
+            }
+            if (hasControls) {
+                JsonObject controls = object(node.get("character_controls"));
+                require(controls.keySet().equals(CHARACTER_CONTROLS));
+                number(controls.get("speed"), 0.1, 12);
+                number(controls.get("jump"), 0.1, 12);
+            }
+            if (hasBox) {
+                JsonObject box = object(node.get("box_collider"));
+                require(box.keySet().equals(BOX_FIELDS));
+                axes(box.get("center"), -100, 100);
+                axes(box.get("size"), 0.01, 100);
+            }
             if (model) require(Game3DModelAssets.isAssetId(string(node.get("asset_id"))));
             long id = integer(node.get("id"), 1, Math.min(MAX_ID, nextId - 1));
             long parent = integer(node.get("parent_id"), 0, MAX_ID);
             require(parents.put(id, parent) == null);
+            shapes.put(id, shape);
+            boolean hud = HUD_SHAPES.contains(shape);
+            if (ROOT_LEAF_SINGLETONS.contains(shape)) {
+                require(parent == 0 && singletonShapes.add(shape));
+            }
+            if (pointLight) require(parent == 0 && ++pointLights <= MAX_POINT_LIGHTS);
+            if ("collider_box".equals(shape)) require(parent == 0 && ++boxColliders <= MAX_BOX_COLLIDERS);
+            if (physicsBox) require(parent == 0 && ++physicsBoxes <= MAX_PHYSICS_BOXES);
             label(node.get("name"), 80);
             JsonArray tags = array(node.get("tags"));
             require(tags.size() <= 16);
@@ -85,11 +172,17 @@ final class GodotSceneGraphValidator {
             for (String flag : new String[]{"active", "visible", "locked"}) {
                 require(primitive(node.get(flag)).isBoolean());
             }
-            axes(node.get("position"), -1000, 1000);
-            axes(node.get("rotation"), -360000, 360000);
-            axes(node.get("scale"), 0.01, 100);
+            axes(node.get("position"), hud ? 0 : -1000, hud ? 0 : 1000);
+            axes(node.get("rotation"), hud ? 0 : -360000, hud ? 0 : 360000);
+            boolean unitScale = hud || "camera".equals(shape) || pointLight || "spawn_point".equals(shape);
+            axes(node.get("scale"), unitScale ? 1 : 0.01, unitScale ? 1 : 100);
         }
+        require(spawnTarget == 0 || "spawn_point".equals(shapes.get(spawnTarget)));
         for (long id : parents.keySet()) {
+            String parentShape = shapes.get(parents.get(id));
+            require(parentShape == null || (!ROOT_LEAF_SINGLETONS.contains(parentShape)
+                    && !"point_light".equals(parentShape) && !"collider_box".equals(parentShape)
+                    && !"physics_box".equals(parentShape)));
             Set<Long> path = new HashSet<>();
             while (id != 0) {
                 require(path.add(id) && parents.containsKey(id));
@@ -105,10 +198,11 @@ final class GodotSceneGraphValidator {
             integer(cell.get(2), -5, 5);
         }
         validateScripts(object(scene.get("scripts")));
-        if (scene.has("program")) validateProgram(object(scene.get("program")), parents.keySet());
+        if (scene.has("program")) validateProgram(object(scene.get("program")), shapes);
     }
 
-    private static void validateProgram(JsonObject program, Set<Long> objectIds) throws InvalidSceneException {
+    private static void validateProgram(JsonObject program, Map<Long, String> objectShapes)
+            throws InvalidSceneException {
         final Game3DBlockAstCodec.Workspace workspace;
         try {
             workspace = Game3DBlockAstCodec.decode(program);
@@ -122,7 +216,9 @@ final class GodotSceneGraphValidator {
             if (definition == null) continue;
             for (int i = 0; i < definition.arity(); i++) {
                 if (definition.arguments().get(i) == Game3DBlockCatalog.ArgumentKind.OBJECT_ID) {
-                    require(objectIds.contains(Long.parseLong(block.parameters().get(i))));
+                    long target = Long.parseLong(block.parameters().get(i));
+                    String shape = objectShapes.get(target);
+                    require(shape != null && Game3DBlockCatalog.acceptsObjectShape(definition.op(), shape));
                 }
             }
         }

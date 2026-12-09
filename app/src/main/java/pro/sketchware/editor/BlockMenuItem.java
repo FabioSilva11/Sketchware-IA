@@ -114,6 +114,8 @@ public class BlockMenuItem extends BlockCanvasView {
    }
 
    public final String a(String var1) {
+      // This 3D-only dropdown retains its persisted type without showing the internal name.
+      if ("game3dObject".equals(var1)) return "";
       String var2 = BlockOpcodeUtils.b(var1);
       var1 = var2;
       if (var2.length() > 0) {

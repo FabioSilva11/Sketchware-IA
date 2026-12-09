@@ -7,8 +7,14 @@ const VERSION := 4
 const MAX_OBJECTS := 256
 const MAX_ID := 2147483647
 const HISTORY_LIMIT := 32
-const SHAPES := ["cube", "sphere", "cylinder", "capsule", "plane", "cone", "pyramid", "torus", "platform", "group", "model"]
-const LABELS := {"cube": "Cubo", "sphere": "Esfera", "cylinder": "Cilindro", "capsule": "Cápsula", "plane": "Plano", "cone": "Cone", "pyramid": "Pirâmide", "torus": "Toro", "platform": "Plataforma", "group": "Grupo", "model": "Modelo GLB"}
+const SHAPES := ["cube", "sphere", "cylinder", "capsule", "plane", "cone", "pyramid", "torus", "platform", "group", "model", "ramp", "triangular_prism", "hemisphere", "character", "hud_button", "hud_joystick", "camera", "point_light", "collider_box", "trigger_box", "spawn_point", "physics_box", "world_text", "particles_3d"]
+const LABELS := {"cube": "Cubo", "sphere": "Esfera", "cylinder": "Cilindro", "capsule": "Cápsula", "plane": "Plano", "cone": "Cone", "pyramid": "Pirâmide", "torus": "Toro", "platform": "Plataforma", "group": "Objeto vazio", "model": "Modelo GLB", "ramp": "Rampa", "triangular_prism": "Prisma triangular", "hemisphere": "Hemisfério", "character": "Personagem", "hud_button": "Botão HUD", "hud_joystick": "Joystick HUD", "camera": "Câmera", "point_light": "Luz pontual", "collider_box": "Colisor de caixa", "trigger_box": "Gatilho", "spawn_point": "Ponto de início", "physics_box": "Corpo físico (caixa)", "world_text": "Texto 3D", "particles_3d": "Partículas 3D"}
+const HUD_SHAPES := ["hud_button", "hud_joystick"]
+const SINGLETON_SHAPES := ["character", "hud_button", "hud_joystick", "camera", "trigger_box", "spawn_point"]
+const MAX_POINT_LIGHTS := 4
+const MAX_BOX_COLLIDERS := 24
+const MAX_PHYSICS_BOXES := 8
+const MAX_EMITTERS := 8
 const FIELDS := ["id", "parent_id", "shape", "name", "tags", "active", "visible", "locked", "position", "rotation", "scale"]
 const MAX_POSITION := 1000.0
 const MAX_ROTATION := 360000.0
@@ -82,7 +88,7 @@ func to_legacy() -> RefCounted:
 		return null
 	var model := Legacy.new()
 	for record: Dictionary in _state.objects:
-		if record.shape == "model":
+		if record.shape in ["model", "collider_box", "physics_box", "world_text", "particles_3d"] or record.shape in SINGLETON_SHAPES:
 			return null
 		if record.parent_id != 0 or record.name != LABELS[record.shape] or not record.tags.is_empty() or not record.active or not record.visible or record.locked:
 			return null
@@ -133,6 +139,21 @@ func _add_record(shape: String, position: Vector3, name: String, parent_id: int,
 	var next := snapshot()
 	var item := _record(id, shape, name, parent_id)
 	item.position = _axes(position)
+	if shape == "camera":
+		item.position[1] += 3.0
+		item.rotation[0] = -18.0
+		item.active = false
+	elif shape == "point_light":
+		item.position[1] += 1.8
+		item.point_light = {"color": "#FFFFFF", "energy": 1.4, "range": 6.0}
+	elif shape == "physics_box":
+		item.position[1] += 3.0
+		item.rigid_body = {"mass": 1.0, "gravity": true}
+	if shape == "particles_3d":
+		item.emitter = {"amount": 24, "lifetime": 1.5, "speed": 3.0, "size": 0.16,
+			"color": "#FFAA40", "gravity_y": -2.0, "spread": 35.0, "loop": true}
+	if shape == "world_text":
+		item.world_text = "Texto"
 	if shape == "model":
 		item.asset_id = asset_id
 	next.objects.append(item)
@@ -154,7 +175,19 @@ func update_object(id: int, changes: Dictionary) -> bool:
 		if parent.is_empty() or parent.locked:
 			return false
 	for key: Variant in changes:
-		if key == "id" or key not in FIELDS:
+		if key == "spawn_point_id":
+			if record.shape != "character":
+				return false
+			if changes[key] == null:
+				record.erase(key)
+			else:
+				record[key] = changes[key]
+			continue
+		var shape_setting: bool = ((key == "point_light" and record.shape == "point_light")
+			or (key == "rigid_body" and record.shape == "physics_box")
+			or (key == "world_text" and record.shape == "world_text")
+			or (key == "emitter" and record.shape == "particles_3d"))
+		if key == "id" or (key not in FIELDS and not shape_setting):
 			return false
 		record[key] = changes[key]
 	var next := snapshot()
@@ -295,13 +328,46 @@ func _validate(value: Variant) -> Dictionary:
 		return {}
 	var validated: Array[Dictionary] = []
 	var parents := {}
+	var shapes := {}
+	var singleton_shapes := {}
+	var point_lights := 0
+	var box_colliders := 0
+	var physics_boxes := 0
+	var emitters := 0
 	for entry: Variant in entries:
 		var record := _validate_record(entry)
 		if record.is_empty() or parents.has(record.id) or record.id >= next_id:
 			return {}
+		if record.shape in SINGLETON_SHAPES:
+			if singleton_shapes.has(record.shape) or record.parent_id != 0:
+				return {}
+			singleton_shapes[record.shape] = true
+		if record.shape == "particles_3d":
+			emitters += 1
+			if emitters > MAX_EMITTERS:
+				return {}
+		if record.shape == "point_light":
+			point_lights += 1
+			if point_lights > MAX_POINT_LIGHTS or record.parent_id != 0:
+				return {}
+		if record.shape == "collider_box":
+			box_colliders += 1
+			if box_colliders > MAX_BOX_COLLIDERS or record.parent_id != 0:
+				return {}
+		if record.shape == "physics_box":
+			physics_boxes += 1
+			if physics_boxes > MAX_PHYSICS_BOXES or record.parent_id != 0:
+				return {}
+		shapes[record.id] = record.shape
 		parents[record.id] = record.parent_id
 		validated.append(record)
+	for record: Dictionary in validated:
+		if record.has("spawn_point_id") and shapes.get(record.spawn_point_id) != "spawn_point":
+			return {}
 	for id: int in parents:
+		var parent_shape: Variant = shapes.get(parents[id])
+		if parent_shape in SINGLETON_SHAPES or parent_shape in ["point_light", "collider_box", "physics_box"]:
+			return {}
 		var path := {}
 		var ancestor := id
 		while ancestor != 0:
@@ -323,14 +389,56 @@ func _validate(value: Variant) -> Dictionary:
 		var program: Variant = BlockProgram.new().canonical_schema(value.program, func(id: int) -> bool: return parents.has(id))
 		if program == null:
 			return {}
+		for commands: Array in program.values():
+			for command: Dictionary in commands:
+				if not _valid_typed_targets(command, shapes):
+					return {}
 		result.program = program
 	return result
+
+## The canonical schema checked operand types, object existence, and bounded nesting.
+## Object-targeted operations all store the literal ID as their first operand.
+func _valid_typed_targets(block: Dictionary, shapes: Dictionary) -> bool:
+	match block.op:
+		"joystick_x", "joystick_y":
+			if shapes.get(int(block.args[0])) != "hud_joystick":
+				return false
+		"button_pressed":
+			if shapes.get(int(block.args[0])) != "hud_button":
+				return false
+		"bind_joystick", "bind_jump", "set_velocity", "get_velocity_x", "get_velocity_y", "get_velocity_z", "is_grounded":
+			if shapes.get(int(block.args[0])) != "character":
+				return false
+		"set_xyz", "move_xyz":
+			var target_shape: Variant = shapes.get(int(block.args[0]))
+			if target_shape == "physics_box" or target_shape in HUD_SHAPES:
+				return false
+		"get_x", "get_y", "get_z":
+			if shapes.get(int(block.args[0])) in HUD_SHAPES:
+				return false
+	for argument: Variant in block.args:
+		if argument is Dictionary and not _valid_typed_targets(argument, shapes):
+			return false
+	for branch: String in ["body", "else"]:
+		if block.has(branch):
+			for command: Dictionary in block[branch]:
+				if not _valid_typed_targets(command, shapes):
+					return false
+	return true
 
 func _validate_record(value: Variant) -> Dictionary:
 	if not value is Dictionary:
 		return {}
 	var is_model: bool = value.get("shape") == "model"
-	if value.size() != FIELDS.size() + (1 if is_model else 0):
+	var has_box: bool = is_model and value.has("box_collider")
+	var is_character: bool = value.get("shape") == "character"
+	var has_controls: bool = is_character and value.has("character_controls")
+	var has_spawn: bool = is_character and value.has("spawn_point_id")
+	var is_point_light: bool = value.get("shape") == "point_light"
+	var is_physics_box: bool = value.get("shape") == "physics_box"
+	var is_world_text: bool = value.get("shape") == "world_text"
+	var is_emitter: bool = value.get("shape") == "particles_3d"
+	if value.size() != FIELDS.size() + (1 if is_model else 0) + (1 if has_box or has_controls or is_point_light or is_physics_box or is_world_text or is_emitter else 0) + (1 if has_spawn else 0):
 		return {}
 	if is_model and not is_model_asset_id(value.get("asset_id")):
 		return {}
@@ -356,11 +464,97 @@ func _validate_record(value: Variant) -> Dictionary:
 	var size := _bounded_axes(value.scale, MIN_SCALE, MAX_SCALE)
 	if pos.is_empty() or rot.is_empty() or size.is_empty():
 		return {}
+	if value.shape in HUD_SHAPES and (pos != [0.0, 0.0, 0.0] or rot != [0.0, 0.0, 0.0]):
+		return {}
+	if (value.shape in HUD_SHAPES or value.shape in ["camera", "spawn_point"] or is_point_light) and size != [1.0, 1.0, 1.0]:
+		return {}
 	var record := {"id": int(value.id), "parent_id": int(value.parent_id), "shape": value.shape, "name": value.name, "tags": tags,
 		"active": value.active, "visible": value.visible, "locked": value.locked, "position": pos, "rotation": rot, "scale": size}
 	if is_model:
 		record.asset_id = value.asset_id
+	if has_box:
+		var box: Variant = value.box_collider
+		if not box is Dictionary or box.size() != 2:
+			return {}
+		var box_center := _bounded_axes(box.get("center"), -100.0, 100.0)
+		var box_size := _bounded_axes(box.get("size"), 0.01, 100.0)
+		if box_center.is_empty() or box_size.is_empty():
+			return {}
+		record.box_collider = {"center": box_center, "size": box_size}
+	if has_controls:
+		var controls: Variant = value.character_controls
+		if not controls is Dictionary or controls.size() != 2:
+			return {}
+		var speed: Variant = controls.get("speed")
+		var jump: Variant = controls.get("jump")
+		if not _bounded_axis_value(speed, 0.1, 12.0) or not _bounded_axis_value(jump, 0.1, 12.0):
+			return {}
+		record.character_controls = {"speed": float(speed), "jump": float(jump)}
+	if has_spawn:
+		if not _integer(value.spawn_point_id, 1, MAX_ID):
+			return {}
+		record.spawn_point_id = int(value.spawn_point_id)
+	if is_point_light:
+		var light: Variant = value.get("point_light")
+		if not light is Dictionary or light.size() != 3:
+			return {}
+		var color: Variant = light.get("color")
+		var energy: Variant = light.get("energy")
+		var light_range: Variant = light.get("range")
+		if not _valid_light_color(color) or not _bounded_axis_value(energy, 0.0, 4.0) or not _bounded_axis_value(light_range, 0.25, 30.0):
+			return {}
+		record.point_light = {"color": color, "energy": float(energy), "range": float(light_range)}
+	if is_physics_box:
+		var body: Variant = value.get("rigid_body")
+		if not body is Dictionary or body.size() != 2:
+			return {}
+		var mass: Variant = body.get("mass")
+		var gravity: Variant = body.get("gravity")
+		if not _bounded_axis_value(mass, 0.1, 100.0) or not gravity is bool:
+			return {}
+		record.rigid_body = {"mass": float(mass), "gravity": gravity}
+	if is_world_text:
+		var caption: Variant = value.get("world_text")
+		if not _label(caption, 80):
+			return {}
+		for i: int in range(caption.length()):
+			var code: int = caption.unicode_at(i)
+			if (code >= 0xd800 and code <= 0xdfff) or code == 0x2028 or code == 0x2029:
+				return {}
+		record.world_text = caption
+	if is_emitter:
+		var emitter := _validate_emitter(value.get("emitter"))
+		if emitter.is_empty():
+			return {}
+		record.emitter = emitter
 	return record
+
+func _validate_emitter(config: Variant) -> Dictionary:
+	if not config is Dictionary or config.size() != 8:
+		return {}
+	if not _integer(config.get("amount"), 1, 96) or not config.get("loop") is bool or not _valid_light_color(config.get("color")):
+		return {}
+	if not _bounded_axis_value(config.get("lifetime"), 0.1, 6.0) \
+		or not _bounded_axis_value(config.get("speed"), 0.0, 20.0) \
+		or not _bounded_axis_value(config.get("size"), 0.02, 1.0) \
+		or not _bounded_axis_value(config.get("gravity_y"), -30.0, 30.0) \
+		or not _bounded_axis_value(config.get("spread"), 0.0, 180.0):
+		return {}
+	return {"amount": int(config.amount), "lifetime": float(config.lifetime), "speed": float(config.speed),
+		"size": float(config.size), "color": config.color, "gravity_y": float(config.gravity_y),
+		"spread": float(config.spread), "loop": config.loop}
+
+func _valid_light_color(value: Variant) -> bool:
+	if not value is String or value.length() != 7 or not value.begins_with("#"):
+		return false
+	for i in range(1, 7):
+		var code: int = value.unicode_at(i)
+		if not ((code >= 48 and code <= 57) or (code >= 65 and code <= 70) or (code >= 97 and code <= 102)):
+			return false
+	return true
+
+func _bounded_axis_value(value: Variant, minimum: float, maximum: float) -> bool:
+	return (value is int or value is float) and is_finite(float(value)) and value >= minimum and value <= maximum
 
 func _label(value: Variant, length_limit: int) -> bool:
 	if not value is String or value.strip_edges().is_empty() or value.length() > length_limit:

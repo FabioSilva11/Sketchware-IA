@@ -36,7 +36,7 @@ import pro.sketchware.R;
 
 /** The same XML property rail as the 2D editor, bound only to a 3D document. */
 final class Game3DNativeQuickProperties {
-    enum Field { NAME, POSITION_AND_SIZE, TRANSFORM, ROTATION, SCALE, STATE, COMPONENT }
+    enum Field { NAME, POSITION, POSITION_AND_SIZE, TRANSFORM, ROTATION, SCALE, STATE, COMPONENT, BOX_COLLIDER, CAMERA_PREVIEW, POINT_LIGHT, SPAWN_LINK, PHYSICS_BOX, WORLD_TEXT, PARTICLES }
 
     interface Callbacks {
         List<JsonObject> objects();
@@ -239,6 +239,80 @@ final class Game3DNativeQuickProperties {
         String scale = xyz(object, "scale");
         card(R.drawable.ic_mtrl_edit, "Nome", propertyText(object, "name", "Objeto " + id),
                 () -> callbacks.inspect(id, Field.NAME));
+        if (Game3DNativeDocument.isEmitter(object)) {
+            var emitter = object.getAsJsonObject("emitter");
+            card(R.drawable.ic_mtrl_auto_awesome, "Partículas",
+                    emitter.get("amount").getAsInt() + " · " + (emitter.get("loop").getAsBoolean() ? "Contínua" : "Única"),
+                    () -> callbacks.inspect(id, Field.PARTICLES));
+        }
+        if (Game3DNativeDocument.isWorldText(object)) {
+            card(R.drawable.ic_mtrl_formattext, "Texto", propertyText(object, "world_text", ""),
+                    () -> callbacks.inspect(id, Field.WORLD_TEXT));
+        }
+        if (Game3DNativeDocument.isPhysicsBox(object)) {
+            JsonObject physics = object.getAsJsonObject("rigid_body");
+            card(R.drawable.ic_mtrl_tune, "Física",
+                    numberFormat.format(physics.get("mass").getAsDouble()) + " kg\n"
+                            + (physics.get("gravity").getAsBoolean() ? "Com gravidade" : "Sem gravidade"),
+                    () -> callbacks.inspect(id, Field.PHYSICS_BOX));
+        }
+        if (Game3DNativeDocument.isSpawnPoint(object)) {
+            card(R.drawable.ic_mtrl_devices, "Posição", position, () -> callbacks.inspect(id, Field.POSITION));
+            card(R.drawable.ic_mtrl_tune, "Estado",
+                    object.get("locked").getAsBoolean() ? "Bloqueado" : object.get("visible").getAsBoolean() ? "Visível" : "Oculto",
+                    () -> callbacks.inspect(id, Field.STATE));
+            return;
+        }
+        if ("character".equals(propertyText(object, "shape", ""))) {
+            int linked = object.has("spawn_point_id") ? object.get("spawn_point_id").getAsInt() : 0;
+            String name = "Nenhum";
+            for (JsonObject item : callbacks.objects()) {
+                if (Game3DNativeDocument.isSpawnPoint(item) && item.get("id").getAsInt() == linked) {
+                    name = item.get("name").getAsString();
+                    break;
+                }
+            }
+            card(R.drawable.ic_mtrl_target, "Ponto de início", name, () -> callbacks.inspect(id, Field.SPAWN_LINK));
+        }
+        if (Game3DNativeDocument.isPointLight(object)) {
+            var settings = object.getAsJsonObject("point_light");
+            boolean active = object.get("active").getAsBoolean();
+            boolean visible = object.get("visible").getAsBoolean();
+            card(R.drawable.ic_mtrl_bulb, "Iluminação", settings.get("color").getAsString(),
+                    () -> callbacks.inspect(id, Field.POINT_LIGHT));
+            card(R.drawable.ic_mtrl_devices, "Posição", position, () -> callbacks.inspect(id, Field.POSITION));
+            card(R.drawable.ic_mtrl_tune, "Estado", object.get("locked").getAsBoolean() ? "Bloqueada"
+                    : !visible ? "Oculta" : active ? "Ligada" : "Desligada",
+                    () -> callbacks.inspect(id, Field.STATE));
+            return;
+        }
+        if (Game3DNativeDocument.isCamera(object)) {
+            boolean active = object.get("active").getAsBoolean();
+            boolean visible = object.get("visible").getAsBoolean();
+            card(R.drawable.ic_mtrl_camera, "Usar na prévia",
+                    !active ? "Desativada" : visible ? "Ativa" : "Ativa • oculta",
+                    () -> callbacks.inspect(id, Field.CAMERA_PREVIEW));
+            card(R.drawable.ic_mtrl_devices, "Posição", position, () -> callbacks.inspect(id, Field.POSITION));
+            card(R.drawable.ic_mtrl_rotate, "Rotação", rotation, () -> callbacks.inspect(id, Field.ROTATION));
+            card(R.drawable.ic_mtrl_tune, "Estado",
+                    object.get("locked").getAsBoolean() ? "Bloqueada" : visible ? "Visível" : "Oculta",
+                    () -> callbacks.inspect(id, Field.STATE));
+            card(R.drawable.ic_mtrl_center, "Focar", null, () -> callbacks.focusObject(id));
+            return;
+        }
+        if (Game3DNativeDocument.isHudObject(object)) {
+            String dock = "hud_button".equals(propertyText(object, "shape", "")) ? "Direita" : "Esquerda";
+            card(R.drawable.ic_mtrl_tune, "Estado",
+                    (object.get("visible").getAsBoolean() && object.get("active").getAsBoolean()
+                            ? "Visível" : "Oculto") + "\n" + dock,
+                    () -> callbacks.inspect(id, Field.STATE));
+            return;
+        }
+        if ("model".equals(propertyText(object, "shape", ""))) {
+            card(R.drawable.ic_mtrl_tune, "Colisão",
+                    object.has("box_collider") ? "Caixa estática" : "Desativada",
+                    () -> callbacks.inspect(id, Field.BOX_COLLIDER));
+        }
         card(R.drawable.ic_mtrl_devices, "Pos. e tamanho", position + "\n" + scale,
                 () -> callbacks.inspect(id, Field.POSITION_AND_SIZE));
         card(R.drawable.ic_mtrl_rotate, "Transformação", "Pos. / Rot. / Esc.",

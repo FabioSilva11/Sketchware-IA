@@ -119,6 +119,13 @@
             android:screenOrientation="fullSensor"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard"
             android:theme="@style/Theme.SketchwarePro.SmallToolbar" />
+        <activity
+            android:name="pro.sketchware.activities.game3d.Game3DPreviewActivity"
+            android:exported="false"
+            android:process=":game3d_preview"
+            android:screenOrientation="fullSensor"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard"
+            android:theme="@style/Theme.SketchwarePro.Game3DPreview" />
         <!-- Native blocks use the ordinary Android UI process; the Godot renderer remains isolated. -->
         <activity
             android:name="pro.sketchware.activities.game3d.Game3DNativeBlocksActivity"

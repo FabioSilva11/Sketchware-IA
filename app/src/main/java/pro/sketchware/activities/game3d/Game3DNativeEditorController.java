@@ -24,6 +24,7 @@ import com.google.gson.JsonParser;
 
 import java.math.BigDecimal;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.List;
@@ -62,12 +63,13 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
     private TabLayout.OnTabSelectedListener tabListener;
     private boolean mounted, ready, playing, previewRequest, fullscreen;
     private boolean paletteOpen = true, grid = true;
-    private boolean moveMode, moveSnap = true;
+    private boolean moveMode, resizeMode, moveSnap = true;
     private String documentId = UUID.randomUUID().toString();
     private String viewportMoveMode;
     private boolean propertiesOpen, propertiesShown;
     private int selected, tab;
     private String armedShape;
+    private Game3DModelAssets.Asset armedModel;
     private boolean waitingDrop;
     private long gestureEpoch;
     private boolean initializing;
@@ -131,7 +133,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         canvasTools = sketchwareTool(dock, R.drawable.ic_mtrl_blueprint,
                 activity.getString(R.string.design_canvas_tools), () -> {});
         canvasTools.setOnClickListener(this::showCanvasToolsPopup);
-        play = command(dock, "Testar", () -> setPreview(!(playing || previewRequest)));
+        play = command(dock, "Testar", activity::requestImmersivePreview);
         play.setIconResource(R.drawable.ic_mtrl_run);
 
         sharedPalette = new GamePaletteView(activity);
@@ -152,7 +154,18 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
                 select(id);
                 if (selected == id && ready) bridge.command("focus", "");
             }
-            @Override public boolean canDuplicate(int id) { return editableObject(id); }
+            @Override public boolean canDuplicate(int id) { return editableObject(id) && !isCharacter(document.getObject(id))
+                    && !Game3DNativeDocument.isHudObject(document.getObject(id))
+                    && !Game3DNativeDocument.isCamera(document.getObject(id))
+                    && !Game3DNativeDocument.isPointLight(document.getObject(id))
+                    && !Game3DNativeDocument.isTrigger(document.getObject(id))
+                    && !Game3DNativeDocument.isSpawnPoint(document.getObject(id))
+                    && (!Game3DNativeDocument.isBoxCollider(document.getObject(id))
+                    || document.countShape("collider_box") < Game3DNativeDocument.BOX_COLLIDER_LIMIT)
+                    && (!Game3DNativeDocument.isPhysicsBox(document.getObject(id))
+                    || document.countShape("physics_box") < Game3DNativeDocument.PHYSICS_BOX_LIMIT)
+                    && (!Game3DNativeDocument.isEmitter(document.getObject(id))
+                    || document.countShape("particles_3d") < Game3DNativeDocument.PARTICLE_EMITTER_LIMIT); }
             @Override public boolean canDelete(int id) { return editableObject(id); }
             @Override public void duplicate(int id) {
                 select(id);
@@ -179,7 +192,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         if (!mounted) return false;
         boolean preview = playing || previewRequest;
         if (id == R.id.game_option_menu_preview) {
-            setPreview(!preview);
+            activity.requestImmersivePreview();
             return true;
         }
         if (preview) return false;
@@ -202,7 +215,12 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
 
     private void renderEvents() {
         if (eventRows == null) return;
-        Game3DNativeEventsPane.render(eventRows, activity.currentSceneTitle(), document.getProgram(),
+        String buttonName = null, triggerName = null;
+        for (JsonObject object : document.objects()) {
+            if ("hud_button".equals(object.get("shape").getAsString())) buttonName = object.get("name").getAsString();
+            if ("trigger_box".equals(object.get("shape").getAsString())) triggerName = object.get("name").getAsString();
+        }
+        Game3DNativeEventsPane.render(eventRows, activity.currentSceneTitle(), document.getProgram(), buttonName, triggerName,
                 readOnly ? null : activity::openBlocks);
     }
 
@@ -299,6 +317,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         if (!mounted || readOnly || playing || tab != 0 || armedShape == null) return;
         // Claim the arm token before changing the document; an extra callback cannot insert again.
         String shape = armedShape;
+        var model = armedModel;
         clearPlacement();
         try {
             JsonElement parsed = JsonParser.parseString(coordinatesJson);
@@ -307,7 +326,9 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
             for (JsonElement value : coords) if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) return;
             double x = coords.get(0).getAsDouble(), y = coords.get(1).getAsDouble(), z = coords.get(2).getAsDouble();
             if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) return;
-            int id = document.insert(shape, Math.rint(x), Math.rint(y), Math.rint(z));
+            double originY = "camera".equals(shape) || "point_light".equals(shape) || "physics_box".equals(shape) ? y : Math.rint(y);
+            int id = model == null ? document.insert(shape, Math.rint(x), originY, Math.rint(z))
+                    : document.insertModel(model.id(), model.displayName(), Math.rint(x), Math.rint(y), Math.rint(z));
             if (id == 0) {
                 message("Não foi possível inserir esse objeto nessa posição.");
                 return;
@@ -326,19 +347,36 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         if (Game3DNativeMoveEdit.apply(document, id, coordinatesJson)) changed();
     }
 
-    private boolean canMoveNow() {
-        return ready && mounted && moveMode && !readOnly && !playing && !previewRequest
-                && tab == 0 && armedShape == null;
+    @Override public void scaleRequested(String frameDocument, int revision, int id, String coordinatesJson) {
+        if (!resizeMode || !canScaleNow() || id != selected || !documentId.equals(frameDocument)
+                || !bridge.matches(frameDocument, revision, id)) return;
+        if (Game3DNativeMoveEdit.applyScale(document, id, coordinatesJson)) changed();
+    }
+
+    private boolean canMoveNow() { return moveMode && canDragNow(); }
+
+    private boolean canScaleNow() { return canDragNow() && supportsScale(document.getObject(selected)); }
+
+    private static boolean supportsScale(JsonObject object) {
+        return !Game3DNativeDocument.isCamera(object) && !Game3DNativeDocument.isPointLight(object)
+                && !Game3DNativeDocument.isSpawnPoint(object);
+    }
+
+    private boolean canDragNow() {
+        return ready && mounted && !readOnly && !playing && !previewRequest
+                && tab == 0 && armedShape == null
+                && !Game3DNativeDocument.isHudObject(document.getObject(selected));
     }
 
     private void syncMoveMode() {
         if (!ready) return;
-        String next = canMoveNow() ? (moveSnap ? "snap" : "free") : "off";
+        String next = !canDragNow() ? "off" : resizeMode && canScaleNow() ? "resize" : moveMode ? (moveSnap ? "snap" : "free") : "off";
         if (next.equals(viewportMoveMode)) return;
         viewportMoveMode = next;
         // Invalidate any queued release from before a mode/context change.
         publish();
-        bridge.command("move", next);
+        bridge.command("move", next.equals("resize") ? "off" : next);
+        bridge.command("scale", next.equals("resize") ? "free" : "off");
     }
 
     @Override public void previewChanged(boolean active) {
@@ -360,25 +398,102 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         return !readOnly && object != null && !object.get("locked").getAsBoolean();
     }
 
+    private static boolean isCharacter(JsonObject object) {
+        return object != null && "character".equals(object.get("shape").getAsString());
+    }
+
+    private boolean allowSingletonPlacement(String shape) {
+        if ("particles_3d".equals(shape) && document.countShape(shape) >= Game3DNativeDocument.PARTICLE_EMITTER_LIMIT) {
+            message("A cena já tem oito emissores de partículas.");
+            return false;
+        }
+        if ("physics_box".equals(shape) && document.countShape(shape) >= Game3DNativeDocument.PHYSICS_BOX_LIMIT) {
+            message("A cena já tem oito corpos físicos de caixa.");
+            return false;
+        }
+        if ("spawn_point".equals(shape) && document.hasShape(shape)) {
+            message("A cena já tem um ponto de início.");
+            return false;
+        }
+        if ("trigger_box".equals(shape) && document.hasShape(shape)) {
+            message("A cena já tem um gatilho. Use a aba Objetos para editá-lo.");
+            return false;
+        }
+        if ("collider_box".equals(shape) && document.countShape(shape) >= Game3DNativeDocument.BOX_COLLIDER_LIMIT) {
+            message("A cena já tem 24 colisores de caixa.");
+            return false;
+        }
+        if ("point_light".equals(shape) && document.countShape(shape) >= Game3DNativeDocument.POINT_LIGHT_LIMIT) {
+            message("A cena já tem quatro luzes pontuais.");
+            return false;
+        }
+        if ("camera".equals(shape) && document.hasShape(shape)) {
+            message("A cena já tem uma câmera. Use a aba Objetos para editá-la.");
+            return false;
+        }
+        if (!"character".equals(shape) || !document.hasCharacter()) return true;
+        message(activity.getString(R.string.game_3d_character_already_placed));
+        return false;
+    }
+
     private void arm(String shape) {
-        if (!ready || readOnly || playing || waitingDrop) return;
+        if (!ready || readOnly || playing || previewRequest || waitingDrop || !allowSingletonPlacement(shape)) return;
+        if (Game3DNativeDocument.isHudShape(shape)) {
+            insertHudWidget(shape);
+            return;
+        }
+        beginPlacement(shape, null);
+        message("character".equals(shape)
+                ? activity.getString(R.string.game_3d_character_place)
+                : "Toque no cenário para inserir " + SHAPES.get(shape) + ".");
+    }
+
+    boolean armImportedModel(Game3DModelAssets.Asset model) {
+        if (!mounted || !ready || readOnly || playing || previewRequest || waitingDrop) return false;
+        if (tab != 0) tabs.selectTab(tabs.getTabAt(0));
+        beginPlacement("model", model);
+        message(activity.getString(R.string.game_3d_model_place, model.displayName()));
+        return true;
+    }
+
+    private boolean insertHudWidget(String shape) {
+        if (document.hasShape(shape)) {
+            message(activity.getString(R.string.game_3d_hud_already_placed, SHAPES.get(shape)));
+            return false;
+        }
+        clearPlacement();
+        int id = document.insert(shape, 0, 0, 0);
+        if (id == 0) {
+            message(activity.getString(R.string.game_3d_hud_place_error));
+            return false;
+        }
+        selected = id;
+        propertiesOpen = true;
+        changed();
+        message(activity.getString(R.string.game_3d_hud_placed, SHAPES.get(shape)));
+        return true;
+    }
+
+    private void beginPlacement(String shape, Game3DModelAssets.Asset model) {
+        clearPlacement();
         armedShape = shape;
+        armedModel = model;
         waitingDrop = false;
         gestureEpoch++;
         bridge.command("arm", "true");
-        message("Toque no cenário para inserir " + SHAPES.get(shape) + ".");
         sync();
     }
 
     private boolean handleStageDrag(View view, DragEvent event) {
-        if (readOnly || !ready || playing || !(event.getLocalState() instanceof String shape)
+        if (readOnly || !ready || playing || previewRequest || !(event.getLocalState() instanceof String shape)
                 || !SHAPES.containsKey(shape)) return false;
         if (event.getAction() == DragEvent.ACTION_DRAG_STARTED) return !waitingDrop;
         if (event.getAction() != DragEvent.ACTION_DROP) return true;
-        if (waitingDrop || view.getWidth() == 0 || view.getHeight() == 0) return false;
+        if (waitingDrop || view.getWidth() == 0 || view.getHeight() == 0 || !allowSingletonPlacement(shape)) return false;
         clearPlacement();
         double x = event.getX() / view.getWidth(), y = event.getY() / view.getHeight();
         if (!(x >= 0 && x < 1 && y >= 0 && y < 1)) return false;
+        if (Game3DNativeDocument.isHudShape(shape)) return insertHudWidget(shape);
         armedShape = shape;
         waitingDrop = true;
         long epoch = ++gestureEpoch;
@@ -399,6 +514,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
     private void clearPlacement() {
         if (armedShape == null) return;
         armedShape = null;
+        armedModel = null;
         waitingDrop = false;
         gestureEpoch++;
         bridge.command("arm", "false");
@@ -425,18 +541,21 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         if (!ready || playing || previewRequest) return;
         PopupMenu menu = new PopupMenu(activity, anchor);
         var entries = menu.getMenu();
+        boolean hudSelected = Game3DNativeDocument.isHudObject(document.getObject(selected));
         entries.add(0, 1, 0, "Mostrar grade").setIcon(R.drawable.ic_mtrl_grid).setCheckable(true).setChecked(grid);
         entries.add(0, 2, 0, "Vista do cenário").setIcon(R.drawable.ic_mtrl_camera);
-        entries.add(0, 3, 0, "Centralizar no objeto").setIcon(R.drawable.ic_mtrl_center).setEnabled(selected != 0);
+        entries.add(0, 3, 0, "Centralizar no objeto").setIcon(R.drawable.ic_mtrl_center).setEnabled(selected != 0 && !hudSelected);
         entries.add(4, 5, 4, R.string.game_engine_toggle_inspector).setIcon(R.drawable.ic_mtrl_tune)
                 .setCheckable(true).setChecked(propertiesOpen && !fullscreen);
         entries.add(4, 6, 5, R.string.game_engine_toggle_palette).setIcon(R.drawable.ic_mtrl_palette)
                 .setCheckable(true).setChecked(paletteScroll.getVisibility() == View.VISIBLE);
         entries.add(0, 4, 6, fullscreen ? "Restaurar painéis" : "Ampliar cena").setIcon(R.drawable.ic_mtrl_blueprint);
         entries.add(0, 7, 7, "Mover nos eixos").setCheckable(true).setChecked(moveMode)
-                .setEnabled(!readOnly && tab == 0);
+                .setEnabled(!readOnly && tab == 0 && !hudSelected);
         entries.add(0, 8, 8, "Snap de movimento (0,25)").setCheckable(true).setChecked(moveSnap)
-                .setEnabled(!readOnly && tab == 0);
+                .setEnabled(!readOnly && tab == 0 && !hudSelected);
+        entries.add(0, 9, 9, "Redimensionar na cena").setCheckable(true).setChecked(resizeMode)
+                .setEnabled(!readOnly && tab == 0 && !hudSelected && supportsScale(document.getObject(selected)));
         if (Build.VERSION.SDK_INT >= 29) menu.setForceShowIcon(true);
         if (anchor instanceof MaterialButton button) button.setChecked(true);
         menu.setOnDismissListener(popup -> {
@@ -463,6 +582,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
                     if (readOnly || tab != 0) return false;
                     moveMode = !moveMode;
                     if (moveMode) {
+                        resizeMode = false;
                         clearPlacement();
                         message("Selecione um objeto e arraste uma das setas.");
                     }
@@ -471,12 +591,26 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
                     if (readOnly || tab != 0) return false;
                     moveSnap = !moveSnap;
                 }
+                case 9 -> {
+                    if (readOnly || tab != 0) return false;
+                    if (resizeMode) resizeMode = false;
+                    else startResizeTool();
+                }
                 default -> { return false; }
             }
             sync();
             return true;
         });
         menu.show();
+    }
+
+    private void startResizeTool() {
+        moveMode = false;
+        resizeMode = true;
+        clearPlacement();
+        message(selected == 0 ? "Selecione um objeto e arraste os quadrados dos eixos."
+                : "Arraste um quadrado colorido para ajustar aquele eixo.");
+        sync();
     }
 
     private void chooseView() {
@@ -554,14 +688,53 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         JsonObject node = document.getObject(id);
         if (node == null || playing || previewRequest) return;
         boolean editable = editableObject(id);
+        boolean camera = Game3DNativeDocument.isCamera(node);
+        boolean light = Game3DNativeDocument.isPointLight(node);
+        boolean spawn = Game3DNativeDocument.isSpawnPoint(node);
+        if (field == Game3DNativeQuickProperties.Field.PARTICLES) {
+            if (Game3DNativeDocument.isEmitter(node)) showParticles(id, node, editable);
+            return;
+        }
+        if (field == Game3DNativeQuickProperties.Field.WORLD_TEXT) {
+            if (Game3DNativeDocument.isWorldText(node)) showWorldText(id, node, editable);
+            return;
+        }
+        if (field == Game3DNativeQuickProperties.Field.PHYSICS_BOX) {
+            if (Game3DNativeDocument.isPhysicsBox(node)) showPhysicsBox(id, node, editable);
+            return;
+        }
+        if (field == Game3DNativeQuickProperties.Field.SPAWN_LINK) {
+            if (isCharacter(node)) showSpawnLink(id, node, editable);
+            return;
+        }
+        if (field == Game3DNativeQuickProperties.Field.POINT_LIGHT) {
+            if (light) showPointLight(id, node, editable);
+            return;
+        }
+        if (field == Game3DNativeQuickProperties.Field.CAMERA_PREVIEW) {
+            if (camera && editable && document.setCameraPreview(id, !node.get("active").getAsBoolean())) changed();
+            else message("Não foi possível alterar o uso da câmera na prévia.");
+            return;
+        }
+        if ((camera || light || spawn) && (field == Game3DNativeQuickProperties.Field.POSITION_AND_SIZE
+                || field == Game3DNativeQuickProperties.Field.TRANSFORM
+                || field == Game3DNativeQuickProperties.Field.SCALE)) return;
+        if ((light || spawn) && field == Game3DNativeQuickProperties.Field.ROTATION) return;
+        if (Game3DNativeDocument.isHudObject(node)
+                && field != Game3DNativeQuickProperties.Field.NAME && field != Game3DNativeQuickProperties.Field.STATE) return;
+        if (field == Game3DNativeQuickProperties.Field.BOX_COLLIDER) {
+            if ("model".equals(node.get("shape").getAsString())) showBoxCollider(id, node, editable);
+            return;
+        }
         String title = switch (field) {
             case NAME -> "Nome";
+            case POSITION -> "Posição";
             case POSITION_AND_SIZE -> "Posição e tamanho";
             case TRANSFORM -> "Transformação";
             case ROTATION -> "Rotação";
             case SCALE -> "Escala";
             case STATE -> "Estado do objeto";
-            case COMPONENT -> null;
+            case COMPONENT, BOX_COLLIDER, CAMERA_PREVIEW, POINT_LIGHT, SPAWN_LINK, PHYSICS_BOX, WORLD_TEXT, PARTICLES -> null;
         };
         if (title == null) return;
         LinearLayout body = new LinearLayout(activity);
@@ -572,6 +745,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         var builder = new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
                 .setTitle(title).setView(scroll).setNegativeButton(editable || field == Game3DNativeQuickProperties.Field.STATE && !readOnly ? "Cancelar" : "Fechar", null);
         int groupMask = switch (field) {
+            case POSITION -> 1;
             case POSITION_AND_SIZE -> 5;
             case TRANSFORM -> 7;
             case ROTATION -> 2;
@@ -599,16 +773,27 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         CheckBox link = (groupMask & 4) != 0 && editable ? check(body, "Vincular escala", false, true) : null;
         boolean state = field == Game3DNativeQuickProperties.Field.STATE;
         CheckBox visible = state ? check(body, "Visível", node.get("visible").getAsBoolean(), editable) : null;
-        CheckBox active = state ? check(body, "Ativo", node.get("active").getAsBoolean(), editable) : null;
+        CheckBox active = state && !camera ? check(body, "Ativo", node.get("active").getAsBoolean(), editable) : null;
+        if (state && Game3DNativeDocument.isBoxCollider(node)) {
+            text(body, "O volume bloqueia a passagem quando está visível e ativo. Na prévia, não é desenhado.");
+        }
+        if (state && spawn) text(body, "Se estiver oculto ou desativado, a prévia usa a posição original do personagem.");
         CheckBox locked = state ? check(body, "Bloquear", node.get("locked").getAsBoolean(), !readOnly) : null;
         if (editable && field == Game3DNativeQuickProperties.Field.TRANSFORM) {
             builder.setNeutralButton("Redefinir", null);
+        } else if (editable && field == Game3DNativeQuickProperties.Field.SCALE && selected == id && tab == 0) {
+            builder.setNeutralButton("Arrastar na cena", null);
         }
         if (editable || state && !readOnly) builder.setPositiveButton("Aplicar", null);
         var dialog = builder.create();
         dialog.setOnShowListener(ignored -> {
             var reset = dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL);
             if (reset != null) reset.setOnClickListener(view -> {
+                if (field == Game3DNativeQuickProperties.Field.SCALE) {
+                    dialog.dismiss();
+                    startResizeTool();
+                    return;
+                }
                 for (int group = 0; group < FIELDS.length; group++) {
                     for (EditText axis : axes[group]) axis.setText(group == 2 ? "1" : "0");
                 }
@@ -657,7 +842,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
                 if (state) {
                     if (editable) {
                         patch.addProperty("visible", visible.isChecked());
-                        patch.addProperty("active", active.isChecked());
+                        if (active != null) patch.addProperty("active", active.isChecked());
                     }
                     patch.addProperty("locked", locked.isChecked());
                 }
@@ -675,6 +860,302 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         dialog.show();
     }
 
+    private void showSpawnLink(int actorId, JsonObject actor, boolean editable) {
+        if (!editable) {
+            message("Desbloqueie o personagem para alterar o ponto de início.");
+            return;
+        }
+        int current = actor.has("spawn_point_id") ? actor.get("spawn_point_id").getAsInt() : 0;
+        var ids = new ArrayList<Integer>();
+        var names = new ArrayList<String>();
+        ids.add(0);
+        names.add("Nenhum");
+        for (JsonObject object : document.objects()) {
+            if (Game3DNativeDocument.isSpawnPoint(object)) {
+                ids.add(object.get("id").getAsInt());
+                names.add(object.get("name").getAsString());
+            }
+        }
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                .setTitle("Ponto de início")
+                .setSingleChoiceItems(names.toArray(new String[0]), ids.indexOf(current), (dialog, option) -> {
+                    int target = ids.get(option);
+                    if (target == current) { dialog.dismiss(); return; }
+                    if (!editableObject(actorId) || !document.setSpawnPoint(actorId, target)) {
+                        message("Não foi possível alterar o ponto de início.");
+                        return;
+                    }
+                    dialog.dismiss();
+                    changed();
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void showPhysicsBox(int id, JsonObject node, boolean editable) {
+        JsonObject settings = node.getAsJsonObject("rigid_body");
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(24), 0, dp(24), dp(8));
+        section(body, "Massa (kg)");
+        EditText mass = input(body, "De 0,1 a 100 kg", number(settings.get("mass").getAsDouble()), true, editable);
+        CheckBox gravity = check(body, "Usar gravidade", settings.get("gravity").getAsBoolean(), editable);
+        var scroll = new android.widget.ScrollView(activity);
+        scroll.addView(body);
+        var builder = new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                .setTitle("Física").setView(scroll).setNegativeButton(editable ? "Cancelar" : "Fechar", null);
+        if (editable) builder.setPositiveButton("Aplicar", null);
+        var dialog = builder.create();
+        dialog.setOnShowListener(ignored -> {
+            if (!editable) return;
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                double value = boundedDecimal(mass, .1, 100, "Use um valor de 0,1 a 100 kg.");
+                if (!Double.isFinite(value)) return;
+                if (!document.setPhysicsBox(id, value, gravity.isChecked())) {
+                    message("Não foi possível alterar o corpo físico.");
+                    return;
+                }
+                changed();
+                dialog.dismiss();
+            });
+        });
+        dialog.show();
+    }
+
+    private void showParticles(int id, JsonObject node, boolean editable) {
+        JsonObject settings = node.getAsJsonObject("emitter");
+        var body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(24), 0, dp(24), dp(8));
+        String[] keys = {"amount", "lifetime", "speed", "size", "gravity_y", "spread"};
+        String[] labels = {"Quantidade (1 a 96)", "Duração da partícula (s)",
+                "Velocidade inicial (m/s)", "Tamanho (m)", "Gravidade Y (m/s²)", "Abertura (°)"};
+        double[] min = {1, 0.1, 0, 0.02, -30, 0};
+        double[] max = {96, 6, 20, 1, 30, 180};
+        EditText[] values = new EditText[keys.length];
+        for (int n = 0; n < keys.length; n++) {
+            section(body, labels[n]);
+            values[n] = input(body, labels[n], number(settings.get(keys[n]).getAsDouble()), true, editable);
+        }
+        section(body, "Cor (#RRGGBB)");
+        EditText color = input(body, "Cor (#RRGGBB)", settings.get("color").getAsString(), false, editable);
+        if (editable) addColorPresets(body, color, "Cor das partículas");
+        var loop = new com.google.android.material.checkbox.MaterialCheckBox(activity);
+        loop.setText("Emissão contínua");
+        loop.setChecked(settings.get("loop").getAsBoolean());
+        loop.setEnabled(editable);
+        body.addView(loop);
+        var scroll = new android.widget.ScrollView(activity);
+        scroll.addView(body);
+        var builder = new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                .setTitle("Partículas 3D").setView(scroll).setNegativeButton(editable ? "Cancelar" : "Fechar", null);
+        if (editable) builder.setPositiveButton("Aplicar", null);
+        var dialog = builder.create();
+        dialog.setOnShowListener(ignored -> {
+            if (!editable) return;
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                var emitter = new JsonObject();
+                for (int n = 0; n < keys.length; n++) {
+                    double value = boundedDecimal(values[n], min[n], max[n],
+                            "Use de " + number(min[n]) + " a " + number(max[n]) + ".");
+                    if (!Double.isFinite(value)) return;
+                    if (n == 0 && value != Math.rint(value)) {
+                        values[n].setError("Use uma quantidade inteira.");
+                        values[n].requestFocus();
+                        return;
+                    }
+                    emitter.addProperty(keys[n], value);
+                }
+                String hex = color.getText().toString().trim();
+                if (!hex.matches("#[0-9A-Fa-f]{6}")) {
+                    color.setError("Use #RRGGBB, por exemplo #FFAA40.");
+                    color.requestFocus();
+                    return;
+                }
+                emitter.addProperty("color", hex.toUpperCase(java.util.Locale.ROOT));
+                emitter.addProperty("loop", loop.isChecked());
+                var patch = new JsonObject();
+                patch.add("emitter", emitter);
+                if (!document.updateObject(id, patch)) {
+                    message("Não foi possível alterar as partículas.");
+                    return;
+                }
+                changed();
+                dialog.dismiss();
+            });
+        });
+        dialog.show();
+    }
+
+    private void showWorldText(int id, JsonObject node, boolean editable) {
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(24), 0, dp(24), dp(8));
+        section(body, "Texto visível na cena");
+        EditText caption = input(body, "Texto", node.get("world_text").getAsString(), false, editable);
+        caption.setSingleLine(true);
+        caption.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(160)});
+        var builder = new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                .setTitle("Texto 3D").setView(body).setNegativeButton(editable ? "Cancelar" : "Fechar", null);
+        if (editable) builder.setPositiveButton("Aplicar", null);
+        var dialog = builder.create();
+        dialog.setOnShowListener(ignored -> {
+            if (!editable) return;
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                var patch = new JsonObject();
+                patch.addProperty("world_text", caption.getText().toString());
+                if (!document.updateObject(id, patch)) {
+                    caption.setError("Use de 1 a 80 caracteres em uma linha.");
+                    return;
+                }
+                changed();
+                dialog.dismiss();
+            });
+        });
+        dialog.show();
+    }
+
+    private void addColorPresets(LinearLayout body, EditText color, String title) {
+        MaterialButton presets = new MaterialButton(activity);
+        presets.setText("Cores prontas");
+        body.addView(presets);
+        presets.setOnClickListener(view -> {
+            String[] names = {"Branco", "Vermelho", "Verde", "Azul", "Amarelo"};
+            String[] colors = {"#FFFFFF", "#FF3030", "#30FF60", "#3070FF", "#FFD730"};
+            new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                    .setTitle(title).setItems(names, (dialog, option) -> color.setText(colors[option]))
+                    .setNegativeButton("Cancelar", null)
+                    .show();
+        });
+    }
+
+    private void showPointLight(int id, JsonObject node, boolean editable) {
+        JsonObject settings = node.getAsJsonObject("point_light");
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(24), 0, dp(24), dp(8));
+        section(body, "Cor (#RRGGBB)");
+        EditText color = input(body, "Cor (#RRGGBB)", settings.get("color").getAsString(), false, editable);
+        if (editable) addColorPresets(body, color, "Cor da luz");
+        section(body, "Intensidade (0 a 4)");
+        EditText energy = input(body, "Intensidade", number(settings.get("energy").getAsDouble()), true, editable);
+        section(body, "Alcance (0,25 a 30 m)");
+        EditText range = input(body, "Alcance", number(settings.get("range").getAsDouble()), true, editable);
+        var scroll = new android.widget.ScrollView(activity);
+        scroll.addView(body);
+        var builder = new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                .setTitle("Iluminação").setView(scroll)
+                .setNegativeButton(editable ? "Cancelar" : "Fechar", null);
+        if (editable) builder.setPositiveButton("Aplicar", null);
+        var dialog = builder.create();
+        dialog.setOnShowListener(ignored -> {
+            if (!editable) return;
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                String hex = color.getText().toString().trim();
+                if (!hex.matches("#[0-9A-Fa-f]{6}")) {
+                    color.setError("Use #RRGGBB, por exemplo #FF0000.");
+                    color.requestFocus();
+                    return;
+                }
+                double e = boundedDecimal(energy, 0, 4, "Use um valor de 0 a 4.");
+                if (!Double.isFinite(e)) return;
+                double r = boundedDecimal(range, .25, 30, "Use um valor de 0,25 a 30.");
+                if (!Double.isFinite(r)) return;
+                if (!document.setPointLight(id, hex, e, r)) {
+                    message("Não foi possível alterar a luz pontual.");
+                    return;
+                }
+                changed();
+                dialog.dismiss();
+            });
+        });
+        dialog.show();
+    }
+
+    private static double boundedDecimal(EditText field, double min, double max, String error) {
+        String raw = field.getText().toString().trim().replace(',', '.');
+        if (raw.matches("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)")) {
+            double value = Double.parseDouble(raw);
+            if (Double.isFinite(value) && value >= min && value <= max) return value;
+        }
+        field.setError(error);
+        field.requestFocus();
+        return Double.NaN;
+    }
+
+    private void showBoxCollider(int id, JsonObject node, boolean editable) {
+        JsonObject box = node.getAsJsonObject("box_collider");
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(24), 0, dp(24), dp(8));
+        text(body, "Caixa física fixa. Centro e tamanho são relativos à origem do modelo.");
+        double[][] defaults = {{0, 0.5, 0}, {1, 1, 1}};
+        String[] keys = {"center", "size"};
+        String[] labels = {"Centro local", "Tamanho local"};
+        EditText[][] fields = new EditText[2][3];
+        for (int group = 0; group < labels.length; group++) {
+            section(body, labels[group]);
+            LinearLayout row = new LinearLayout(activity);
+            body.addView(row);
+            for (int axis = 0; axis < AXES.length; axis++) {
+                LinearLayout column = new LinearLayout(activity);
+                column.setOrientation(LinearLayout.VERTICAL);
+                row.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
+                text(column, AXES[axis]);
+                double value = box == null ? defaults[group][axis] : box.getAsJsonArray(keys[group]).get(axis).getAsDouble();
+                fields[group][axis] = input(column, labels[group] + " " + AXES[axis], number(value), true, editable);
+            }
+        }
+        var scroll = new android.widget.ScrollView(activity);
+        scroll.addView(body);
+        var builder = new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                .setTitle("Colisão de caixa").setView(scroll)
+                .setNegativeButton(editable ? "Cancelar" : "Fechar", null);
+        if (editable) {
+            builder.setPositiveButton(box == null ? "Ativar" : "Aplicar", null);
+            if (box != null) builder.setNeutralButton("Desativar", null);
+        }
+        var dialog = builder.create();
+        dialog.setOnShowListener(ignored -> {
+            var remove = dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL);
+            if (remove != null) remove.setOnClickListener(view -> {
+                if (!applyBoxCollider(id, null, null)) return;
+                dialog.dismiss();
+            });
+            var apply = dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE);
+            if (apply != null) apply.setOnClickListener(view -> {
+                double[][] result = new double[2][3];
+                for (int group = 0; group < result.length; group++) {
+                    for (int axis = 0; axis < result[group].length; axis++) {
+                        var field = fields[group][axis];
+                        try {
+                            double value = Double.parseDouble(field.getText().toString().trim().replace(',', '.'));
+                            if (!Double.isFinite(value) || value < (group == 0 ? -100 : 0.01) || value > 100) {
+                                throw new NumberFormatException();
+                            }
+                            result[group][axis] = value;
+                        } catch (NumberFormatException invalid) {
+                            field.setError(group == 0 ? "Use um valor de -100 a 100." : "Use um valor de 0,01 a 100.");
+                            field.requestFocus();
+                            return;
+                        }
+                    }
+                }
+                if (applyBoxCollider(id, result[0], result[1])) dialog.dismiss();
+            });
+        });
+        dialog.show();
+    }
+
+    private boolean applyBoxCollider(int id, double[] center, double[] size) {
+        if (!editableObject(id) || !document.setModelBoxCollider(id, center, size)) {
+            message("Não foi possível alterar a colisão deste modelo.");
+            return false;
+        }
+        changed();
+        return true;
+    }
+
     private CheckBox check(LinearLayout parent, String label, boolean checked, boolean enabled) {
         CheckBox control = new CheckBox(activity);
         control.setText(label);
@@ -689,9 +1170,14 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         int id = selected;
         JsonObject node = document.getObject(id);
         if (node == null) return;
+        if (document.isAssignedSpawnPoint(id)) {
+            message("Desvincule o ponto de início no cartão do Personagem antes de excluí-lo.");
+            return;
+        }
         new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
                 .setTitle("Excluir objeto")
-                .setMessage("Excluir " + node.get("name").getAsString() + " e seus objetos filhos?")
+                .setMessage("Excluir " + node.get("name").getAsString()
+                        + (Game3DNativeDocument.isHudObject(node) ? "?" : " e seus objetos filhos?"))
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Excluir", (dialog, which) -> {
                     if (document.delete(id)) changed();
@@ -731,7 +1217,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         }
         if (topSave != null) topSave.setEnabled(!preview && !readOnly && savePath != null);
         if (topPreview != null) {
-            topPreview.setEnabled(ready);
+            topPreview.setEnabled(ready && !readOnly);
             topPreview.setTitle(preview ? R.string.game_3d_native_exit_preview : R.string.game_3d_native_preview);
         }
         if (sharedPalette != null) sharedPalette.setPaletteItemsEnabled(

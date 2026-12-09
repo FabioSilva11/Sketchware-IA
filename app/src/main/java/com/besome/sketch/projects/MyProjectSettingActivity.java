@@ -1022,10 +1022,21 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
                         saveError = "Falha ao criar o projeto Android Studio: " + e.getMessage();
                     }
                 } else {
-                    RecentProjectsRegistry.a(sc_id, data);
+                    boolean isGame3D = RecentProjectsRegistry.PROJECT_KIND_GAME_3D.equals(projectKind);
+                    if (isGame3D) {
+                        try {
+                            RecentProjectsRegistry.createGame3DProject(sc_id, data,
+                                    getString(R.string.game_3d_scene_default));
+                        } catch (IOException | RuntimeException failure) {
+                            saveError = "Falha ao criar o projeto 3D: " + failure.getMessage();
+                            return;
+                        }
+                    } else {
+                        RecentProjectsRegistry.a(sc_id, data);
+                    }
                     updateProjectResourcesContents(data);
                     WorkspacePathManager.a(getApplicationContext(), sc_id);
-                    new FileCryptoUtils().b(WorkspacePathManager.b(sc_id));
+                    if (!isGame3D) new FileCryptoUtils().b(WorkspacePathManager.b(sc_id));
                     ProjectSettings projectSettings = new ProjectSettings(sc_id);
                     projectSettings.setValue(ProjectSettings.SETTING_NEW_XML_COMMAND, ProjectSettings.SETTING_GENERIC_VALUE_TRUE);
                     projectSettings.setValue(ProjectSettings.SETTING_ENABLE_VIEWBINDING, ProjectSettings.SETTING_GENERIC_VALUE_TRUE);

@@ -7,11 +7,13 @@ signal object_selected(id: int)
 signal placement_requested(x: float, y: float, z: float)
 ## Local position proposal only; the host owns validation and persistence.
 signal move_requested(id: int, revision: int, position: Vector3)
+signal scale_requested(id: int, revision: int, local_scale: Vector3)
 
 const Graph = preload("res://game3d/scene_graph.gd")
 const Renderer = preload("res://game3d/editor_scene_renderer.gd")
 const WorkbenchCamera = preload("res://game3d/editor_camera.gd")
 const MoveDrag = preload("res://game3d/native_move_drag.gd")
+const ScaleDrag = preload("res://game3d/native_scale_drag.gd")
 const DRAG_THRESHOLD := 8.0
 const MOUSE_POINTER := -1
 
@@ -19,9 +21,12 @@ const MOUSE_POINTER := -1
 @export var game_camera: Camera3D
 
 var _renderer := Renderer.new()
+var _last_model_error := ""
 var _navigation := WorkbenchCamera.new()
 var _move_drag := MoveDrag.new()
 var _move_enabled := false
+var _scale_drag := ScaleDrag.new()
+var _scale_enabled := false
 var _snap_step := 0.0
 var _revision := 0
 var _pending_document: Dictionary = {}
@@ -45,6 +50,9 @@ func _ready() -> void:
 	if not _pending_document.is_empty():
 		_render_document(_pending_document, _pending_selection)
 		_pending_document.clear()
+
+func set_asset_resolver(resolver: Callable) -> void:
+	_renderer.set_asset_resolver(resolver)
 
 ## Reject malformed documents without changing the displayed scene.
 func apply_document(doc: Dictionary, selected_id: int, revision: int = 0) -> bool:
@@ -94,6 +102,12 @@ func set_move_enabled(enabled: bool, snap_step: float = 0.0) -> void:
 	_move_enabled = enabled
 	_snap_step = next_snap
 
+func set_scale_enabled(enabled: bool) -> void:
+	if _scale_enabled != enabled:
+		_cancel_move()
+	_scale_enabled = enabled
+	_renderer.use_scale_handles(enabled)
+
 ## Screen is in this Godot viewport's coordinates, not the Android screen.
 ## Emit an unsnapped world-space hit; the document owner applies any snapping.
 func place_at(screen: Vector2) -> bool:
@@ -113,6 +127,11 @@ func place_at(screen: Vector2) -> bool:
 
 func _render_document(doc: Dictionary, selected_id: int) -> void:
 	_renderer.rebuild(_world, doc.objects)
+	var errors := _renderer.model_load_errors()
+	var first := "" if errors.is_empty() else str(errors.values()[0])
+	if not first.is_empty() and first != _last_model_error:
+		push_warning(first)
+	_last_model_error = first
 	_renderer.select(selected_id)
 
 func _usable_point(point: Vector2) -> bool:
@@ -127,13 +146,17 @@ func _tap(point: Vector2) -> void:
 		object_selected.emit(_renderer.pick(_camera, point))
 
 func _begin_move(pointer: int, screen: Vector2) -> void:
-	if not _move_enabled or _placement_enabled or _navigation.mode == "camera":
+	if not (_move_enabled or _scale_enabled) or _placement_enabled or _navigation.mode == "camera":
 		return
 	# Renderer selection already excludes hidden, inactive and locked nodes,
 	# including those under a hidden or locked parent.
 	var id := _renderer.selected_id
 	var node := _renderer.get_node(id)
 	if node == null or not node.is_visible_in_tree():
+		return
+	if _scale_enabled:
+		_scale_drag.begin(_camera, pointer, id, _revision, node.global_position, screen,
+			node.scale, _renderer.scale_directions(id))
 		return
 	var parent := node.get_parent_node_3d()
 	var basis := parent.global_basis if parent != null else Basis.IDENTITY
@@ -146,12 +169,30 @@ func _finish_move(pointer: int, screen: Vector2, canceled := false) -> void:
 	if canceled or not screen.is_finite() or _first_point.distance_to(screen) < DRAG_THRESHOLD:
 		_cancel_move()
 		return
+	if _scale_drag.id != 0:
+		var scale_result := _scale_drag.finish(pointer, _renderer.selected_id, _revision, screen)
+		_cancel_move()
+		if not scale_result.is_empty():
+			scale_requested.emit(scale_result.id, scale_result.revision, scale_result.scale)
+		return
 	var result := _move_drag.finish(pointer, _renderer.selected_id, _revision, screen)
 	_moved = true
 	if not result.is_empty():
 		move_requested.emit(result.id, result.revision, result.position)
 
+func _drag_active() -> bool:
+	return _move_drag.axis() >= 0 or _scale_drag.id != 0
+
+func _update_scale(pointer: int, screen: Vector2) -> void:
+	var candidate: Variant = _scale_drag.proposal(pointer, screen)
+	if candidate is Vector3:
+		_renderer.set_live_scale(_scale_drag.id, candidate)
+
 func _cancel_move() -> void:
+	if _scale_drag.id != 0:
+		_renderer.set_live_scale(_scale_drag.id, _scale_drag.original)
+		_scale_drag.cancel()
+		_moved = true
 	if _move_drag.axis() >= 0:
 		_move_drag.cancel()
 		_moved = true
@@ -190,7 +231,7 @@ func _handle_touch(event: InputEventScreenTouch) -> bool:
 	if not _touches.has(event.index):
 		return false
 	_touches.erase(event.index)
-	if _move_drag.axis() >= 0:
+	if _drag_active():
 		_finish_move(event.index, event.position, event.canceled)
 		return true
 	if _touches.is_empty() and not _moved and not event.canceled and _first_point.distance_to(event.position) < DRAG_THRESHOLD:
@@ -204,7 +245,9 @@ func _handle_drag(event: InputEventScreenDrag) -> bool:
 		return false
 	var before: Vector2 = _touches[event.index]
 	_touches[event.index] = event.position
-	if _move_drag.axis() >= 0:
+	if _drag_active():
+		if _first_point.distance_to(event.position) >= DRAG_THRESHOLD:
+			_update_scale(event.index, event.position)
 		return true
 	if _touches.size() == 1:
 		if _moved:
@@ -228,7 +271,7 @@ func _handle_mouse_button(event: InputEventMouseButton) -> bool:
 	if not _touches.is_empty():
 		return false
 	if event.pressed and _usable_point(event.position):
-		if _move_drag.axis() >= 0:
+		if _drag_active():
 			return true
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP or event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_navigation.zoom(1.1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.1)
@@ -242,7 +285,7 @@ func _handle_mouse_button(event: InputEventMouseButton) -> bool:
 			return true
 	elif not event.pressed and _mouse_button != MOUSE_BUTTON_NONE and event.button_index == _mouse_button:
 		_mouse_button = MOUSE_BUTTON_NONE
-		if _move_drag.axis() >= 0:
+		if _drag_active():
 			_finish_move(MOUSE_POINTER, event.position)
 			return true
 		if event.button_index == MOUSE_BUTTON_LEFT and not _moved and _first_point.distance_to(event.position) < DRAG_THRESHOLD:
@@ -253,7 +296,9 @@ func _handle_mouse_button(event: InputEventMouseButton) -> bool:
 func _handle_mouse_motion(event: InputEventMouseMotion) -> bool:
 	if not _touches.is_empty() or _mouse_button == MOUSE_BUTTON_NONE:
 		return false
-	if _move_drag.axis() >= 0:
+	if _drag_active():
+		if _first_point.distance_to(event.position) >= DRAG_THRESHOLD:
+			_update_scale(MOUSE_POINTER, event.position)
 		return true
 	var delta := event.relative
 	if not _moved:

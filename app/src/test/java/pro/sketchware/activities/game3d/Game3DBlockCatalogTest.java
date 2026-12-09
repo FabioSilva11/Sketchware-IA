@@ -32,13 +32,17 @@ public class Game3DBlockCatalogTest {
             }
         }
         assertEquals(Set.of("number", "get_x", "get_y", "get_z", "get_var", "add", "boolean",
-                "less_than", "set_xyz", "move_xyz", "set_var", "if", "repeat"), ids);
+                "less_than", "set_xyz", "move_xyz", "set_var", "if", "repeat",
+                "subtract", "multiply", "divide", "greater_than", "equal", "and", "or", "not",
+                "add_source", "joystick_x", "joystick_y", "button_pressed", "set_velocity",
+                "get_velocity_x", "get_velocity_y", "get_velocity_z", "is_grounded"), ids);
         assertNull(Game3DBlockCatalog.find("setPos"));
         assertNull(Game3DBlockCatalog.find("start"));
         assertNull(Game3DBlockCatalog.find(null));
         assertNotNull(Game3DBlockCatalog.findEvent("start"));
         assertNotNull(Game3DBlockCatalog.findEvent("update"));
-        assertEquals(2, Game3DBlockCatalog.events().size());
+        assertEquals(List.of("start", "update", "button_press", "trigger_enter", "trigger_exit"),
+                Game3DBlockCatalog.events().stream().map(Game3DBlockCatalog.EventDef::id).toList());
         assertNull(Game3DBlockCatalog.findEvent("repeat"));
     }
 

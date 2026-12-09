@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="game_3d_source_title">Código do jogo</string>
+    <string name="game_3d_source_scene_title">Código: %1$s</string>
+    <string name="game_3d_source_description">Adicione comandos à cena sem retirar os blocos.</string>
+    <string name="game_3d_source_commands">Comandos disponíveis</string>
+    <string name="game_3d_source_help">Use um comando por linha. O código roda depois dos blocos do mesmo evento.\n\nset_position(id, x, y, z);\nDefine a posição do objeto (de -1000 a 1000).\n\nmove(id, x, y, z);\nDesloca o objeto pela distância indicada. A posição final deve ficar entre -1000 e 1000 em cada eixo.\n\nExemplo: move(1, 0, 0, 2);\nConsulte o ID no menu Objetos. Use ponto nos decimais. Para comentários, comece a linha com //.</string>
+    <string name="game_3d_legacy_source_title">Código anterior</string>
+    <string name="game_3d_legacy_source_description">Edite scripts já salvos pelo menu antigo. Para novos scripts, use o bloco Add Source.</string>
+    <string name="game_3d_legacy_source_other_scene">Esta cena não tem código do menu antigo. Abra a cena que já tem um script salvo ou use o bloco Add Source para criar um novo.</string>
+    <string name="game_3d_source_block_subtitle">Script do jogo 3D</string>
+    <string name="game_3d_source_block_help">Este bloco executa os comandos na ordem em que está encaixado. Use um comando por linha. Java e GDScript não são executados aqui.\n\nset_position(id, x, y, z);\nDefine a posição do objeto.\n\nmove(id, x, y, z);\nDesloca o objeto.\n\nExemplo: move(1, 0, 0, 2);\nUse o ID da cena, ponto para os decimais e // para comentários.</string>
+    <string name="game_3d_source_targets">Objetos da cena</string>
+    <string name="game_3d_source_no_targets">Adicione um objeto no Design para usar seu ID.</string>
+    <string name="game_3d_source_id_copied">ID copiado</string>
+    <string name="game_3d_source_discard_title">Descartar alterações no código?</string>
+    <string name="game_3d_source_open_error">Não foi possível abrir o editor de código. A cena não foi alterada.</string>
+    <string name="game_3d_source_save_error">Não foi possível salvar. O código continua aberto.</string>
+    <string name="game_3d_source_save_scene">Salvar a cena antes de abrir o código?</string>
+    <string name="game_3d_source_start">Ao iniciar</string>
+    <string name="game_3d_source_update">Ao atualizar</string>
+</resources>

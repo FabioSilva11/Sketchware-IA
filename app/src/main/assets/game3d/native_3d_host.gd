@@ -3,6 +3,7 @@ extends Node3D
 const View = preload("native_3d_viewport.tscn")
 const Play = preload("scene_playtest.gd")
 const BRIDGE := "Sketchware3DViewport"
+const PLAYTEST_BRIDGE := "Sketchware3DPlaytest"
 var viewport: Node3D
 var active_game: Node3D
 var native: Object
@@ -16,17 +17,51 @@ func _ready() -> void:
 	# Android owns editor navigation, including unsaved changes.
 	get_tree().quit_on_go_back = false
 	_previous_idle_mode = OS.low_processor_usage_mode
+	if Engine.has_singleton(PLAYTEST_BRIDGE):
+		var playtest := Engine.get_singleton(PLAYTEST_BRIDGE)
+		if not _start_immersive(playtest.scene_json(), _read_native_model.bind(playtest)):
+			playtest.playtest_failed()
+		return
 	OS.low_processor_usage_mode = true
 	viewport = View.instantiate()
 	add_child(viewport)
 	viewport.object_selected.connect(_notify_selected)
 	viewport.placement_requested.connect(_notify_placement)
 	viewport.move_requested.connect(_notify_move)
+	viewport.scale_requested.connect(_notify_scale)
 	if Engine.has_singleton(BRIDGE):
 		native = Engine.get_singleton(BRIDGE)
+		viewport.set_asset_resolver(_read_native_model.bind(native))
 		native.connect("document_changed", _document_changed)
 		native.connect("viewport_command", _command)
 		native.viewport_ready()
+
+# A bound host function is introspectable even when a platform plugin dispatches
+# its registered Java methods dynamically instead of exposing ordinary bindings.
+func _read_native_model(id: String, source: Object) -> PackedByteArray:
+	if not is_instance_valid(source):
+		return PackedByteArray()
+	var value: Variant = source.model_bytes(id)
+	if value is PackedByteArray:
+		return value
+	push_warning("O plugin Android não retornou os dados do modelo GLB.")
+	return PackedByteArray()
+
+func _start_immersive(source: String, resolver: Callable = Callable()) -> bool:
+	if active_game != null:
+		return false
+	var parser := JSON.new()
+	if parser.parse(source) != OK or not parser.data is Dictionary:
+		return false
+	var game := Play.new()
+	if not game.configure(parser.data, null, resolver):
+		push_warning(game.last_error)
+		game.free()
+		return false
+	OS.low_processor_usage_mode = false
+	active_game = game
+	add_child(game)
+	return true
 
 func _exit_tree() -> void:
 	OS.low_processor_usage_mode = _previous_idle_mode
@@ -46,6 +81,10 @@ func _document_changed(source: String, selected_id: int, document_id: String, re
 func _command(action: String, value: String) -> void:
 	if action == "preview":
 		_preview(value == "true")
+		return
+	if action == "scale":
+		if value in ["off", "free"]:
+			viewport.set_scale_enabled(value == "free")
 		return
 	if action == "move":
 		if value in ["off", "free", "snap"]:
@@ -70,7 +109,7 @@ func _command(action: String, value: String) -> void:
 func _preview(start: bool) -> void:
 	if start and active_game == null:
 		var game := Play.new()
-		if not game.configure(_document):
+		if not game.configure(_document, null, _read_native_model.bind(native)):
 			game.free()
 			_notify_preview(false)
 			return
@@ -100,6 +139,10 @@ func _notify_placement(x: float, y: float, z: float) -> void:
 func _notify_move(id: int, revision: int, local: Vector3) -> void:
 	if is_instance_valid(native) and active_game == null and id == _selected and revision == _revision and not _document_id.is_empty():
 		native.move_requested(_document_id, revision, id, JSON.stringify([local.x, local.y, local.z]))
+
+func _notify_scale(id: int, revision: int, local: Vector3) -> void:
+	if is_instance_valid(native) and active_game == null and id == _selected and revision == _revision and not _document_id.is_empty():
+		native.scale_requested(_document_id, revision, id, JSON.stringify([local.x, local.y, local.z]))
 
 func _notify_preview(running: bool) -> void:
 	if is_instance_valid(native):

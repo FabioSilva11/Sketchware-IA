@@ -60,13 +60,26 @@ final class GodotSceneCollectionArchive {
 
     static void write(Path output, Game3DSceneCollection collection, GodotProjectArchive.AssetSource assets)
             throws IOException {
+        write(output, collection, assets, null, null);
+    }
+
+    static void write(Path output, Game3DSceneCollection collection, GodotProjectArchive.AssetSource assets,
+                      Path projectDirectory, Path privateStage) throws IOException {
         if (collection == null) throw new GodotProjectArchive.MissingSceneException();
         var snapshot = collection.snapshot();
-        for (JsonElement entry : snapshot.getAsJsonArray("scenes")) {
-            requirePortable(entry.getAsJsonObject().getAsJsonObject("document"));
+        // Pathless callers retain the old guarantee. The editor supplies a verified vault.
+        if (projectDirectory == null) {
+            for (JsonElement entry : snapshot.getAsJsonArray("scenes")) {
+                requirePortable(entry.getAsJsonObject().getAsJsonObject("document"));
+            }
         }
         var validated = new Game3DSceneCollection();
         if (!validated.load(snapshot)) throw new GodotProjectArchive.InvalidSceneException();
+        for (var entry : validated.listScenes()) {
+            if (Game3DBlockAstCodec.hasAuthoringBlock(validated.readScene(entry.id()))) {
+                throw new GodotProjectArchive.InvalidSceneException();
+            }
+        }
         ByteBuffer bytes = StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(snapshot.toString()));
         if (bytes.remaining() > Game3DSceneCollection.FILE_LIMIT) throw new GodotProjectArchive.InvalidSceneException();
         byte[] document = new byte[bytes.remaining()];
@@ -74,10 +87,19 @@ final class GodotSceneCollectionArchive {
         if (output == null || assets == null) throw new IOException("Missing ZIP destination or Godot assets");
         Path destination = output.toAbsolutePath();
         if (Files.isSymbolicLink(destination)) throw new IOException("ZIP destination must not be a link");
+        try (var prepared = projectDirectory == null ? null
+                : Game3DModelArchiveAssets.prepareCollection(projectDirectory, validated, privateStage)) {
+            writeArchive(destination, document, assets, prepared);
+        }
+    }
+
+    private static void writeArchive(Path destination, byte[] document, GodotProjectArchive.AssetSource assets,
+                                     Game3DModelArchiveAssets.Prepared prepared) throws IOException {
         Path temporary = Files.createTempFile(destination.getParent(), "scene-collection-", ".tmp");
         try {
             try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(temporary))) {
                 writeEntry(zip, COLLECTION_ENTRY, new ByteArrayInputStream(document), Game3DSceneCollection.FILE_LIMIT);
+                if (prepared != null) prepared.writeTo(zip);
                 for (String[] mapping : BUNDLED_FILES) {
                     try (InputStream input = assets.open(mapping[1])) {
                         if (input == null) throw new IOException("Missing bundled Godot asset: " + mapping[1]);

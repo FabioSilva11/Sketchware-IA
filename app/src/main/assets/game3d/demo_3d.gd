@@ -20,12 +20,13 @@ const SCHEMA := {
 const CAMERA_OFFSET := Vector3(0.0, 4.4, 7.3)
 const LIFT := Vector3(0.0, 0.45, 0.0)
 const GRAVITY := 18.0
+const AUTHORED_WIDGET_NAME_LIMIT := 80
 
 @export var blocks: Array[Dictionary] = []
 @export var fixture_play := true
 @export var playtest_has_goal := false
 
-@onready var player: CharacterBody3D = $Player
+@onready var player: CharacterBody3D = get_node_or_null("Player") as CharacterBody3D
 @onready var coin: Area3D = $Coin
 @onready var portal: Area3D = $Portal
 @onready var camera: Camera3D = $Camera
@@ -42,18 +43,25 @@ var _stick: Control
 var _jump_button: Button
 var _reset_button: Button
 var _touch_id := -1
+var _mouse_steering := false
+var _authored_camera_anchor: Node3D
+var _authored_joystick_enabled := false
+var _authored_button_enabled := false
+var _authored_button_pending := false
+var _authored_button_name := "Ação"
 
 func _ready() -> void:
 	if not configure_blocks(blocks):
 		push_error("Blocos inválidos na cena de demonstração 3D.")
-	_spawn = player.position
-	player.floor_snap_length = 0.18
+	if is_instance_valid(player):
+		_spawn = player.position
+		player.floor_snap_length = 0.18
 	coin.body_entered.connect(_on_coin_entered)
 	portal.body_entered.connect(_on_portal_entered)
 	_create_hud()
 	if not fixture_play:
 		coin.monitoring = false
-		portal.monitoring = playtest_has_goal
+		portal.monitoring = playtest_has_goal and is_instance_valid(player)
 		portal.visible = playtest_has_goal
 	restart()
 
@@ -83,47 +91,106 @@ func configure_blocks(records: Array) -> bool:
 	blocks = saved
 	return true
 
-func set_move_input(value: Vector2) -> void:
+## Authored HUD widgets report input only. Visual blocks decide how to use it.
+func configure_authored_camera(anchor: Node3D) -> void:
+	if fixture_play:
+		return
+	_authored_camera_anchor = anchor
+	sync_authored_camera()
+
+func sync_authored_camera() -> void:
+	if not fixture_play and is_instance_valid(camera) and is_instance_valid(_authored_camera_anchor):
+		camera.global_transform = _authored_camera_anchor.global_transform.orthonormalized()
+
+func configure_authored_hud(joystick: bool, button: bool, button_name: String = "Ação") -> void:
+	if fixture_play:
+		return
+	_authored_joystick_enabled = joystick
+	_authored_button_enabled = button
+	var name_clean := button_name.strip_edges().left(AUTHORED_WIDGET_NAME_LIMIT)
+	_authored_button_name = name_clean if not name_clean.is_empty() else "Ação"
+	if not joystick:
+		_release_joystick()
+	if not button:
+		_authored_button_pending = false
+	_update_hud_visibility()
+
+func authored_joystick() -> Vector2:
+	return _move_input if not fixture_play and _authored_joystick_enabled else Vector2.ZERO
+
+func consume_authored_button() -> bool:
+	var pressed := not fixture_play and _authored_button_enabled and _authored_button_pending
+	_authored_button_pending = false
+	return pressed
+
+func _update_hud_visibility() -> void:
+	if is_instance_valid(_stick):
+		_stick.visible = is_instance_valid(player) if fixture_play else _authored_joystick_enabled
+	if is_instance_valid(_jump_button):
+		_jump_button.visible = is_instance_valid(player) if fixture_play else _authored_button_enabled
+		_jump_button.text = "Pular" if fixture_play else _authored_button_name
+
+func _set_joystick_state(value: Vector2) -> void:
 	_move_input = value.limit_length()
 	if is_instance_valid(_stick):
 		_stick.queue_redraw()
 
+func set_move_input(value: Vector2) -> void:
+	if fixture_play and is_instance_valid(player):
+		_set_joystick_state(value)
+
 func request_jump() -> void:
-	_jump_requested = true
+	if fixture_play and is_instance_valid(player):
+		_jump_requested = true
+
+func _on_hud_button_down() -> void:
+	if fixture_play:
+		request_jump()
+	elif _authored_button_enabled and _jump_button.is_visible_in_tree():
+		_authored_button_pending = true
 
 func restart() -> void:
-	player.position = _spawn
-	player.velocity = Vector3.ZERO
-	_touch_id = -1
-	set_move_input(Vector2.ZERO)
+	if is_instance_valid(player):
+		player.position = _spawn
+		player.velocity = Vector3.ZERO
+	_release_joystick()
 	_jump_requested = false
+	_authored_button_pending = false
 	_coin_taken = false
 	coins = 0
 	finished = false
 	coin.visible = fixture_play
-	camera.position = player.position + CAMERA_OFFSET
-	camera.look_at(player.position + LIFT)
+	if is_instance_valid(_authored_camera_anchor):
+		sync_authored_camera()
+	else:
+		var focus := player.position if is_instance_valid(player) else Vector3.ZERO
+		camera.position = focus + CAMERA_OFFSET
+		camera.look_at(focus + LIFT)
 	coins_changed.emit(coins)
 	_set_status("Pegue a moeda e atravesse o portal." if fixture_play else ("Encontre a chegada." if playtest_has_goal else "Prévia da sua cena."))
 	restarted.emit()
 
 func _physics_process(delta: float) -> void:
-	var direction := _move_input
-	if direction.is_zero_approx():
-		direction = Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
-	var speed: float = _program.get("move", 0.0) if not finished else 0.0
-	player.velocity.x = direction.x * speed
-	player.velocity.z = direction.y * speed
+	if not is_instance_valid(player):
+		return
+	if fixture_play:
+		var direction := _move_input
+		if direction.is_zero_approx():
+			direction = Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+		var speed: float = _program.get("move", 0.0) if not finished else 0.0
+		player.velocity.x = direction.x * speed
+		player.velocity.z = direction.y * speed
 	if not player.is_on_floor():
 		player.velocity.y -= GRAVITY * delta
-	if _jump_requested and player.is_on_floor() and not finished and _program.has("jump"):
+	if fixture_play and _jump_requested and player.is_on_floor() and not finished and _program.has("jump"):
 		player.velocity.y = _program.jump
 	_jump_requested = false
 	player.move_and_slide()
 	if player.position.y < -5.0:
 		restart()
-	camera.position = camera.position.lerp(player.position + CAMERA_OFFSET, 1.0 - exp(-9.0 * delta))
-	camera.look_at(player.position + LIFT)
+	if not is_instance_valid(_authored_camera_anchor):
+		camera.position = camera.position.lerp(player.position + CAMERA_OFFSET, 1.0 - exp(-9.0 * delta))
+		camera.look_at(player.position + LIFT)
 
 func _on_coin_entered(body: Node3D) -> void:
 	if body != player or _coin_taken or finished or not _program.has("collect"):
@@ -202,11 +269,11 @@ func _create_hud() -> void:
 	actions.add_child(_reset_button)
 	_reset_button.pressed.connect(restart)
 	_jump_button = Button.new()
-	_jump_button.text = "Pular"
 	_jump_button.custom_minimum_size.y = 52
 	_jump_button.focus_mode = Control.FOCUS_NONE
 	actions.add_child(_jump_button)
-	_jump_button.button_down.connect(request_jump)
+	_jump_button.button_down.connect(_on_hud_button_down)
+	_update_hud_visibility()
 
 func _draw_joystick() -> void:
 	var center := _stick.size * 0.5
@@ -221,30 +288,63 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("ui_accept", false):
 		request_jump()
 
-## Raw touch is independent of mouse emulation and supports a joystick
-## pointer and action pointer at the same time.
+## Keep the raw touch joystick independent from the action finger. Some
+## hosts deliver a mouse pointer instead; its capture must never steal touch.
 func _input(event: InputEvent) -> void:
 	if not is_instance_valid(_stick):
 		return
 	if event is InputEventScreenTouch:
-		if event.pressed and _jump_button.get_global_rect().has_point(event.position):
-			request_jump()
-			get_viewport().set_input_as_handled()
-		elif event.pressed and _reset_button.get_global_rect().has_point(event.position):
+		if event.pressed and _is_hit(_jump_button, event.position):
+			_on_hud_button_down()
+		elif event.pressed and _is_hit(_reset_button, event.position):
 			restart()
-			get_viewport().set_input_as_handled()
-		elif event.pressed and _touch_id == -1 and _stick.get_global_rect().has_point(event.position):
+		elif event.pressed and not _mouse_steering and _touch_id == -1 and _is_hit(_stick, event.position):
 			_touch_id = event.index
 			_move_stick(event.position)
-			get_viewport().set_input_as_handled()
 		elif not event.pressed and event.index == _touch_id:
-			_touch_id = -1
-			set_move_input(Vector2.ZERO)
-			get_viewport().set_input_as_handled()
+			_release_joystick()
+		else:
+			return
 	elif event is InputEventScreenDrag and event.index == _touch_id:
 		_move_stick(event.position)
-		get_viewport().set_input_as_handled()
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		var hits_button := _is_hit(_jump_button, event.position)
+		var hits_stick := _is_hit(_stick, event.position)
+		if event.device == InputEvent.DEVICE_ID_EMULATION:
+			# Touch already handled these widgets. Do not drive a second control
+			# path or let a touch-emulated mouse replay the action into GUI Button.
+			if not hits_button and not hits_stick:
+				return
+		elif _touch_id != -1:
+			return
+		elif not event.pressed and _mouse_steering:
+			_release_joystick()
+		elif event.pressed and hits_button and not _mouse_steering:
+			_on_hud_button_down()
+		elif event.pressed and hits_stick and not _mouse_steering:
+			_mouse_steering = true
+			_move_stick(event.position)
+		else:
+			return
+	elif event is InputEventMouseMotion and _mouse_steering and event.device != InputEvent.DEVICE_ID_EMULATION:
+		if event.button_mask & MOUSE_BUTTON_MASK_LEFT:
+			_move_stick(event.position)
+		else:
+			_release_joystick()
+	else:
+		return
+	get_viewport().set_input_as_handled()
+
+func _is_hit(control: Control, point: Vector2) -> bool:
+	return control.is_visible_in_tree() and control.get_global_rect().has_point(point)
+
+func _release_joystick() -> void:
+	_touch_id = -1
+	_mouse_steering = false
+	_set_joystick_state(Vector2.ZERO)
 
 func _move_stick(screen_position: Vector2) -> void:
+	if not _stick.is_visible_in_tree():
+		return
 	var axis := (screen_position - _stick.get_global_rect().get_center()) / (_stick.size.x * 0.43)
-	set_move_input(axis if axis.length() >= 0.1 else Vector2.ZERO)
+	_set_joystick_state(axis if axis.length() >= 0.1 else Vector2.ZERO)

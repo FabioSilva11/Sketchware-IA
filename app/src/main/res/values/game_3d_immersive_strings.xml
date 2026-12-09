@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="game_3d_playtest_failed">Não foi possível iniciar o teste da cena.</string>
+    <string name="game_3d_playtest_save_title">Salvar antes de testar?</string>
+    <string name="game_3d_playtest_save_action">Salvar e testar</string>
+</resources>

@@ -152,36 +152,48 @@ public final class Game3DSceneCollection {
     }
 
     public boolean open(Path path) {
-        try (JsonReader input = new JsonReader(new InputStreamReader(new ByteArrayInputStream(readBounded(path)),
-                StandardCharsets.UTF_8.newDecoder()))) {
-            input.setStrictness(Strictness.STRICT);
-            JsonElement content = read(input, 1);
-            return content.isJsonObject() && input.peek() == JsonToken.END_DOCUMENT && load(content.getAsJsonObject());
+        try {
+            return load(readObjectFile(path, FILE_LIMIT, MAX_JSON_DEPTH));
         } catch (IOException | RuntimeException malformed) {
             return false;
         }
     }
 
     public boolean save(Path path) {
-        Path temp = null;
         try {
-            if (path == null || scenes().isEmpty()) return false;
-            Path destination = path.toAbsolutePath();
-            if (Files.isSymbolicLink(destination)) return false;
-            ByteBuffer bytes = StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(state.toString()));
-            if (bytes.remaining() > FILE_LIMIT) return false;
-            temp = Files.createTempFile(destination.getParent(), "scenes3d-", ".tmp");
+            if (scenes().isEmpty()) return false;
+            writeObjectFile(path, state, FILE_LIMIT);
+            return true;
+        } catch (IOException | RuntimeException failure) {
+            return false;
+        }
+    }
+
+    static JsonObject readObjectFile(Path path, int byteLimit, int depthLimit) throws IOException {
+        try (JsonReader input = new JsonReader(new InputStreamReader(new ByteArrayInputStream(readBounded(path, byteLimit)),
+                StandardCharsets.UTF_8.newDecoder()))) {
+            input.setStrictness(Strictness.STRICT);
+            JsonElement content = read(input, 1, depthLimit);
+            if (!content.isJsonObject() || input.peek() != JsonToken.END_DOCUMENT) throw new IOException();
+            return content.getAsJsonObject();
+        }
+    }
+
+    static void writeObjectFile(Path path, JsonObject object, int byteLimit) throws IOException {
+        if (path == null) throw new IOException();
+        Path destination = path.toAbsolutePath();
+        if (Files.isSymbolicLink(destination)) throw new IOException();
+        ByteBuffer bytes = StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(object.toString()));
+        if (bytes.remaining() > byteLimit) throw new IOException();
+        Path temp = Files.createTempFile(destination.getParent(), "scenes3d-", ".tmp");
+        try {
             try (FileChannel output = FileChannel.open(temp, StandardOpenOption.WRITE)) {
                 while (bytes.hasRemaining()) output.write(bytes);
                 output.force(true);
             }
             Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            temp = null;
-            return true;
-        } catch (IOException | RuntimeException failure) {
-            return false;
         } finally {
-            if (temp != null) try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+            Files.deleteIfExists(temp);
         }
     }
 
@@ -279,13 +291,13 @@ public final class Game3DSceneCollection {
         return value.getAsString();
     }
 
-    private static byte[] readBounded(Path path) throws IOException {
+    private static byte[] readBounded(Path path, int byteLimit) throws IOException {
         if (path == null || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) throw new IOException();
         try (InputStream input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS);
              ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
             for (int count; (count = input.read(buffer)) != -1; ) {
-                if (bytes.size() + count > FILE_LIMIT) throw new IOException();
+                if (bytes.size() + count > byteLimit) throw new IOException();
                 bytes.write(buffer, 0, count);
             }
             return bytes.toByteArray();
@@ -293,8 +305,8 @@ public final class Game3DSceneCollection {
     }
 
     // Strict duplicate-key rejection before Gson trees can overwrite duplicate properties.
-    private static JsonElement read(JsonReader input, int depth) throws IOException {
-        if (depth > MAX_JSON_DEPTH) throw new IOException();
+    private static JsonElement read(JsonReader input, int depth, int depthLimit) throws IOException {
+        if (depth > depthLimit) throw new IOException();
         return switch (input.peek()) {
             case BEGIN_OBJECT -> {
                 var object = new JsonObject();
@@ -302,7 +314,7 @@ public final class Game3DSceneCollection {
                 while (input.hasNext()) {
                     String name = input.nextName();
                     if (object.size() >= 16 || object.has(name)) throw new IOException();
-                    object.add(name, read(input, depth + 1));
+                    object.add(name, read(input, depth + 1, depthLimit));
                 }
                 input.endObject();
                 yield object;
@@ -312,7 +324,7 @@ public final class Game3DSceneCollection {
                 input.beginArray();
                 while (input.hasNext()) {
                     if (array.size() >= MAX_JSON_ARRAY) throw new IOException();
-                    array.add(read(input, depth + 1));
+                    array.add(read(input, depth + 1, depthLimit));
                 }
                 input.endArray();
                 yield array;

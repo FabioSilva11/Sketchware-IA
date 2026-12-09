@@ -4,12 +4,14 @@ import android.content.Context;
 import android.util.Log;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.HashMap;
 import java.util.Set;
 
+import pro.sketchware.activities.game3d.Game3DNewProject;
 import pro.sketchware.core.MapJsonCodec;
 import pro.sketchware.core.MapValueUtils;
 import pro.sketchware.core.PreferenceStore;
@@ -138,6 +140,18 @@ public class RecentProjectsRegistry {
             hashMap.put(PROJECT_KIND_KEY, PROJECT_KIND_SKETCHWARE);
         }
         saveProjectMetadata(WorkspacePathManager.c(str), hashMap);
+    }
+
+    /** Strict creation for 3D only: do not use the legacy best-effort metadata writer. */
+    public static void createGame3DProject(String id, HashMap<String, Object> data, String sceneName)
+            throws IOException {
+        if (id == null || !id.matches("[0-9]{1,18}") || !id.equals(MapValueUtils.c(data, "sc_id"))
+                || !PROJECT_KIND_GAME_3D.equals(MapValueUtils.c(data, PROJECT_KIND_KEY))) {
+            throw new IOException("Identificador ou tipo do projeto 3D inválido.");
+        }
+        byte[] bytes = new FileCryptoUtils().d(MapJsonCodec.a(data));
+        Game3DNewProject.initialize(new File(WorkspacePathManager.b(id)).toPath(), sceneName,
+                new File(WorkspacePathManager.c(id), "project").toPath(), bytes);
     }
 
     public static void saveAndroidStudioProject(String str, HashMap<String, Object> hashMap) {

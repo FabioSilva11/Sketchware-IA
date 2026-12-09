@@ -24,6 +24,7 @@ public final class Game3DBlockAstCodec {
     private static final int MAX_NODES = 384;
     private static final int MAX_DEPTH = 16;
     private static final int MAX_WORKSPACE_BLOCKS = 4096;
+    private static final int MAX_AUTHORED_SOURCE = 32_768;
     // BlockView uses this existing presentation alias to label the second stack.
     private static final String NATIVE_IF_ELSE = "ifElse";
     private static final Set<String> LEAF_KEYS = Set.of("op", "args");
@@ -93,6 +94,7 @@ public final class Game3DBlockAstCodec {
         final Set<String> variables = new HashSet<>();
         final Set<String> reads = new HashSet<>();
         int count;
+        int sourceLength;
 
         Encoder(Map<Integer, NativeBlock> beans) { this.beans = beans; }
 
@@ -162,6 +164,11 @@ public final class Game3DBlockAstCodec {
                 case NUMBER_LITERAL -> new JsonPrimitive(Double.parseDouble(value));
                 case BOOLEAN_LITERAL -> new JsonPrimitive(Boolean.parseBoolean(value));
                 case VARIABLE_NAME -> new JsonPrimitive(value);
+                case CODE_SOURCE -> {
+                    sourceLength += value.length();
+                    require(sourceLength <= MAX_AUTHORED_SOURCE, "Código demais nos blocos desta cena.");
+                    yield new JsonPrimitive(value);
+                }
                 default -> throw invalid("Tipo de argumento desconhecido.");
             };
         }
@@ -220,6 +227,11 @@ public final class Game3DBlockAstCodec {
                     require(id >= 1 && id == Math.floor(id), "ID de objeto inválido.");
                     yield Integer.toString((int) id);
                 }
+                case CODE_SOURCE -> {
+                    String code = string(value);
+                    require(kind.acceptsNativeLiteral(code), "Código de bloco inválido ou muito longo.");
+                    yield code;
+                }
                 case VARIABLE_NAME -> {
                     String name = string(value);
                     require(kind.acceptsNativeLiteral(name), "Nome de variável inválido.");
@@ -227,6 +239,24 @@ public final class Game3DBlockAstCodec {
                 }
             };
         }
+    }
+
+    static boolean hasAuthoringBlock(JsonObject document) {
+        if (!document.has("program")) return false;
+        for (var event : document.getAsJsonObject("program").entrySet()) {
+            if (containsSource(event.getValue().getAsJsonArray())) return true;
+        }
+        return false;
+    }
+
+    private static boolean containsSource(JsonArray sequence) {
+        for (JsonElement entry : sequence) {
+            JsonObject statement = entry.getAsJsonObject();
+            if ("add_source".equals(statement.get("op").getAsString())) return true;
+            if (statement.has("body") && containsSource(statement.getAsJsonArray("body"))) return true;
+            if (statement.has("else") && containsSource(statement.getAsJsonArray("else"))) return true;
+        }
+        return false;
     }
 
     private static void checkRepeat(BlockDef def, JsonArray args) {

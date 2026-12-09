@@ -22,9 +22,14 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
@@ -45,6 +50,7 @@ final class Game3DModelAssets {
     private static final int MAX_DEPTH = 16;
     private static final int MAX_IMAGES = 8;
     private static final int GLB_MAGIC = 0x46546c67, JSON_CHUNK = 0x4e4f534a, BIN_CHUNK = 0x004e4942;
+    private static final int MAX_NAME_BYTES = 256 + 4;
     private static final Pattern ID = Pattern.compile("[0-9a-f]{64}");
     private static final Set<String> ATTRIBUTE_NAMES = Set.of("POSITION", "NORMAL", "TANGENT", "TEXCOORD_0", "TEXCOORD_1", "COLOR_0");
 
@@ -76,7 +82,87 @@ final class Game3DModelAssets {
                 Files.deleteIfExists(temporary);
             }
         }
-        return new Asset(id, displayName(displayName), target, bytes.length);
+        String label = displayName(displayName);
+        rememberLabel(directory, id, label);
+        return new Asset(id, label, target, bytes.length);
+    }
+
+    /** Lists only models owned by this project. Contents are verified on selection, not while scrolling. */
+    List<Asset> list() throws IOException {
+        Path directory = project.resolve(DIRECTORY);
+        check(Files.isDirectory(project, LinkOption.NOFOLLOW_LINKS), "Pasta do projeto inválida.");
+        if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) return List.of();
+        directory = directory(false);
+        List<Asset> result = new ArrayList<>();
+        try (var entries = Files.newDirectoryStream(directory, "*.glb")) {
+            for (Path path : entries) {
+                String name = path.getFileName().toString();
+                String id = name.substring(0, name.length() - 4);
+                if (!isAssetId(id)) continue;
+                BasicFileAttributes attrs;
+                try {
+                    attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                } catch (NoSuchFileException removed) {
+                    continue;
+                }
+                long length = attrs.size();
+                if (attrs.isRegularFile() && length >= 28 && length <= MAX_BYTES) {
+                    result.add(new Asset(id, readLabel(directory, id), path, (int) length));
+                }
+            }
+        } catch (java.nio.file.DirectoryIteratorException error) {
+            throw error.getCause();
+        }
+        result.sort(Comparator.comparing(Asset::displayName, String.CASE_INSENSITIVE_ORDER).thenComparing(Asset::id));
+        return List.copyOf(result);
+    }
+
+    Asset loadForPlacement(String id) throws IOException {
+        assetId(id);
+        Path directory = directory(false);
+        Path path = directory.resolve(id + ".glb");
+        int bytes = readVerified(path, id).length;
+        return new Asset(id, readLabel(directory, id), path, bytes);
+    }
+
+    private static void rememberLabel(Path directory, String id, String label) {
+        Path target = directory.resolve(id + ".name");
+        try {
+            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) return;
+            Path stage = Files.createTempFile(directory, ".model-name-", ".tmp");
+            try {
+                // Retain the extension so re-sanitizing a name ending in ".glb" is lossless.
+                Files.write(stage, (label + ".glb").getBytes(StandardCharsets.UTF_8));
+                Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(stage);
+            }
+        } catch (IOException | SecurityException ignored) {
+            // The label is optional. A valid, committed model remains usable by its hash.
+        }
+    }
+
+    private static String readLabel(Path directory, String id) {
+        Path path = directory.resolve(id + ".name");
+        if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            try (InputStream stream = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+                byte[] buffer = new byte[MAX_NAME_BYTES + 1];
+                int count = 0;
+                while (count < buffer.length) {
+                    int n = stream.read(buffer, count, buffer.length - count);
+                    if (n <= 0) break;
+                    count += n;
+                }
+                if (count > 0 && count <= MAX_NAME_BYTES) {
+                    String label = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                            .decode(ByteBuffer.wrap(buffer, 0, count)).toString();
+                    return displayName(label);
+                }
+            } catch (IOException | SecurityException ignored) {
+                // A missing or damaged label never hides a model from the library.
+            }
+        }
+        return "Modelo " + id.substring(0, 8);
     }
 
     /** A successful lookup proves both the address and the current contents, not just the filename. */
@@ -91,6 +177,16 @@ final class Game3DModelAssets {
     byte[] read(String id) throws IOException {
         assetId(id);
         return readVerified(directory(false).resolve(id + ".glb"), id);
+    }
+
+    /** Godot receives a validated blob or an empty buffer, never a user-controlled path. */
+    static byte[] renderBytes(Game3DModelAssets store, String id) {
+        if (store == null || !isAssetId(id)) return new byte[0];
+        try {
+            return store.read(id);
+        } catch (IOException | SecurityException unavailable) {
+            return new byte[0];
+        }
     }
 
     private Path directory(boolean create) throws IOException {

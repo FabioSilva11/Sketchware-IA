@@ -4,7 +4,7 @@ extends RefCounted
 ## Positions are local (like scene-graph transforms). Nothing executes arbitrary code.
 ## A successful configure() starts a new session; declared numeric vars start at zero.
 
-const EVENTS := ["start", "update"]
+const EVENTS := ["start", "update", "button_press", "trigger_enter", "trigger_exit"]
 const MAX_ID := 2147483647
 const MAX_DEPTH := 16
 const MAX_AST_NODES := 384
@@ -12,22 +12,32 @@ const MAX_REPEATS := 128
 const MAX_INSTRUCTIONS := 1000
 const MAX_NUMBER := 1000000.0
 const MAX_POSITION := 1000.0
+const MAX_VELOCITY := 1000.0
+const VELOCITY_AXES := {"get_velocity_x": 0, "get_velocity_y": 1, "get_velocity_z": 2}
+const INPUT_REPORTERS := ["joystick_x", "joystick_y", "button_pressed"]
 const EXPR_TYPES := {
 	"number": "number", "get_x": "number", "get_y": "number", "get_z": "number",
-	"get_var": "number", "add": "number", "boolean": "bool", "less_than": "bool",
+	"get_velocity_x": "number", "get_velocity_y": "number", "get_velocity_z": "number",
+	"is_grounded": "bool", "joystick_x": "number", "joystick_y": "number", "button_pressed": "bool",
+	"get_var": "number", "add": "number", "subtract": "number", "multiply": "number", "divide": "number",
+	"boolean": "bool", "less_than": "bool", "greater_than": "bool", "equal": "bool",
+	"and": "bool", "or": "bool", "not": "bool",
 }
 
 var last_error := ""
 var _initialized := false
 var _program: Dictionary = {}
 var _resolve: Callable
+var _read_input: Callable
 var _variables: Dictionary = {}
+var _control_target := 0
+var _control_links: Dictionary = {}
 
-## Program contains arrays at start/update (omitted events are no-ops).
+## Program contains arrays at start/update/button_press (omitted events are no-ops).
 ## Each command/reporter has op + ordered args. Control commands also have a
 ## body array; if alone may have an else array. Raw literals occur only in
 ## number/boolean, object-ID fields, and variable-name fields.
-func configure(program: Dictionary, resolve: Callable) -> bool:
+func configure(program: Dictionary, resolve: Callable, control_target: int = 0, read_input: Callable = Callable()) -> bool:
 	last_error = ""
 	if not resolve.is_valid():
 		return _reject("Resolvedor da cena inválido.")
@@ -35,16 +45,21 @@ func configure(program: Dictionary, resolve: Callable) -> bool:
 	if validation.is_empty():
 		return false
 	var instances := {}
-	for id: int in validation.ids:
+	for id: int in validation.object_ids:
 		var node: Variant = resolve.call(id)
 		if not node is Object or not is_instance_valid(node) or not node is Node3D:
 			return _reject("Objeto 3D não encontrado: %d." % id)
+		if validation.physics_ids.has(id) and not node is CharacterBody3D:
+			return _reject("A física exige um Personagem válido: %d." % id)
 		var instance: int = node.get_instance_id()
 		if instances.has(instance):
 			return _reject("IDs distintos apontam para o mesmo objeto 3D.")
 		instances[instance] = true
 	_program = _canonical_copy(program)
 	_resolve = resolve
+	_read_input = read_input
+	_control_target = control_target
+	_control_links.clear()
 	_variables.clear()
 	for name: String in validation.vars:
 		_variables[name] = 0.0
@@ -78,7 +93,7 @@ func _canonical_copy(program: Dictionary) -> Dictionary:
 	return result
 
 func _canonicalize_block(block: Dictionary) -> void:
-	if block.op in ["set_xyz", "move_xyz", "get_x", "get_y", "get_z"]:
+	if block.op in ["set_xyz", "move_xyz", "get_x", "get_y", "get_z", "bind_joystick", "bind_jump", "set_velocity", "is_grounded"] or block.op in VELOCITY_AXES or block.op in INPUT_REPORTERS:
 		block.args[0] = int(block.args[0])
 	elif block.op == "number":
 		block.args[0] = float(block.args[0])
@@ -97,7 +112,7 @@ func _analyze(program: Variant) -> Dictionary:
 		if not event is String or event not in EVENTS:
 			_reject("Evento de blocos desconhecido.")
 			return {}
-	var validation := {"count": 0, "vars": {}, "reads": {}, "ids": {}}
+	var validation := {"count": 0, "vars": {}, "reads": {}, "ids": {}, "object_ids": {}, "physics_ids": {}}
 	for event: String in EVENTS:
 		if not _validate_body(program.get(event, []), 1, validation):
 			return {}
@@ -107,12 +122,15 @@ func _analyze(program: Variant) -> Dictionary:
 			return {}
 	return validation
 
+func is_control_linked(op: String) -> bool:
+	return _control_links.get(op, false)
+
 func get_variable(name: String) -> float:
 	return _variables.get(name, 0.0)
 
 ## Executes an event transaction. Reads observe earlier staged statements.
 ## Any failure (including deletion or exhausted budget) discards all staged
-## positions and variables from the event.
+## positions, velocities and variables from the event.
 func run_event(event: String, instruction_budget: int = MAX_INSTRUCTIONS) -> bool:
 	last_error = ""
 	if not _initialized or not _resolve.is_valid() or event not in EVENTS:
@@ -121,17 +139,21 @@ func run_event(event: String, instruction_budget: int = MAX_INSTRUCTIONS) -> boo
 		return _reject("Limite de instruções inválido.")
 	var tx := {
 		"remaining": instruction_budget, "vars": _variables.duplicate(),
-		"nodes": {}, "ids_by_instance": {}, "positions": {},
+		"nodes": {}, "ids_by_instance": {}, "positions": {}, "velocities": {}, "inputs": {}, "links": _control_links.duplicate(),
 	}
 	if not _execute(_program.get(event, []), tx):
 		return false
-	for id: int in tx.positions:
+	for id: int in tx.nodes:
 		if not is_instance_valid(tx.nodes[id]):
 			return _reject("Objeto removido durante a execução: %d." % id)
 	for id: int in tx.positions:
 		var object: Node3D = tx.nodes[id]
 		object.position = tx.positions[id]
+	for id: int in tx.velocities:
+		var body: CharacterBody3D = tx.nodes[id]
+		body.velocity = tx.velocities[id]
 	_variables = tx.vars
+	_control_links = tx.links
 	return true
 
 func _reject(message: String) -> bool:
@@ -163,8 +185,10 @@ func _validate_statement(node: Variant, depth: int, state: Dictionary) -> bool:
 	var op: String = node.op
 	var args: Array = node.args
 	match op:
-		"set_xyz", "move_xyz":
-			if node.size() != 2 or args.size() != 4 or not _validate_id(args[0], state):
+		"bind_joystick", "bind_jump":
+			return (node.size() == 2 and args.size() == 1 and _validate_id(args[0], state)) or _reject("Escolha o Personagem para o controle.")
+		"set_xyz", "move_xyz", "set_velocity":
+			if node.size() != 2 or args.size() != 4 or not _validate_id(args[0], state, false, op == "set_velocity"):
 				return _reject("Alvo ou argumentos inválidos para %s." % op)
 			for i: int in range(1, 4):
 				if not _validate_expression(args[i], "number", depth + 1, state):
@@ -201,21 +225,36 @@ func _validate_expression(node: Variant, expected: String, depth: int, state: Di
 			return (args.size() == 1 and args[0] is bool) or _reject("Constante booleana inválida.")
 		"get_x", "get_y", "get_z":
 			return (args.size() == 1 and _validate_id(args[0], state)) or _reject("Referência de objeto inválida.")
+		"get_velocity_x", "get_velocity_y", "get_velocity_z", "is_grounded":
+			return (args.size() == 1 and _validate_id(args[0], state, false, true)) or _reject("Escolha um Personagem para este bloco.")
+		"joystick_x", "joystick_y", "button_pressed":
+			return (args.size() == 1 and _validate_id(args[0], state, true)) or _reject("Escolha um controle da cena.")
 		"get_var":
 			if args.size() != 1 or not _valid_name(args[0]):
 				return _reject("Referência de variável inválida.")
 			state.reads[args[0]] = true
 			return true
-		"add", "less_than":
+		"not":
+			return (args.size() == 1 and _validate_expression(args[0], "bool", depth + 1, state)) or _reject("Negação exige uma entrada lógica.")
+		"and", "or":
+			if args.size() != 2:
+				return _reject("Operação lógica exige duas entradas.")
+			return _validate_expression(args[0], "bool", depth + 1, state) and _validate_expression(args[1], "bool", depth + 1, state)
+		"add", "subtract", "multiply", "divide", "less_than", "greater_than", "equal":
 			if args.size() != 2:
 				return _reject("Operação binária exige duas entradas.")
 			return _validate_expression(args[0], "number", depth + 1, state) and _validate_expression(args[1], "number", depth + 1, state)
 	return _reject("Expressão de bloco desconhecida.")
 
-func _validate_id(value: Variant, state: Dictionary) -> bool:
+func _validate_id(value: Variant, state: Dictionary, input: bool = false, physics: bool = false) -> bool:
 	if not (value is int or value is float) or not is_finite(float(value)) or value < 1 or value > MAX_ID or float(value) != floorf(float(value)):
 		return false
-	state.ids[int(value)] = true
+	var id := int(value)
+	state.ids[id] = true
+	if not input:
+		state.object_ids[id] = true
+	if physics:
+		state.physics_ids[id] = true
 	return true
 
 func _valid_number(value: Variant) -> bool:
@@ -247,7 +286,11 @@ func _execute(commands: Array, tx: Dictionary) -> bool:
 			return false
 		var args: Array = command.args
 		match command.op:
-			"set_xyz", "move_xyz":
+			"bind_joystick", "bind_jump":
+				if _control_target == 0 or int(args[0]) != _control_target:
+					return _reject("O controle deve ser ligado ao Personagem desta cena.")
+				tx.links[command.op] = true
+			"set_xyz", "move_xyz", "set_velocity":
 				var xyz: Array[float] = []
 				for i: int in range(1, 4):
 					var value: Variant = _evaluate(args[i], tx)
@@ -255,15 +298,22 @@ func _execute(commands: Array, tx: Dictionary) -> bool:
 						return false
 					xyz.append(value)
 				var id := int(args[0])
-				var previous: Variant = _position(id, tx)
-				if previous == null:
-					return false
-				var position := Vector3(xyz[0], xyz[1], xyz[2])
-				if command.op == "move_xyz":
-					position += previous
-				if not _valid_position(position):
-					return _reject("Posição fora dos limites da cena.")
-				tx.positions[id] = position
+				var vector := Vector3(xyz[0], xyz[1], xyz[2])
+				if command.op == "set_velocity":
+					if _character(id, tx) == null:
+						return false
+					if not _valid_vector(vector, MAX_VELOCITY):
+						return _reject("Velocidade fora dos limites da cena.")
+					tx.velocities[id] = vector
+				else:
+					var previous: Variant = _position(id, tx)
+					if previous == null:
+						return false
+					if command.op == "move_xyz":
+						vector += previous
+					if not _valid_vector(vector, MAX_POSITION):
+						return _reject("Posição fora dos limites da cena.")
+					tx.positions[id] = vector
 			"set_var":
 				var value: Variant = _evaluate(args[1], tx)
 				if value == null:
@@ -301,22 +351,83 @@ func _evaluate(node: Dictionary, tx: Dictionary) -> Variant:
 				return null
 			var axis: int = {"get_x": 0, "get_y": 1, "get_z": 2}[node.op]
 			return pos[axis]
-		"add", "less_than":
+		"get_velocity_x", "get_velocity_y", "get_velocity_z", "is_grounded":
+			var id := int(args[0])
+			var body := _character(id, tx)
+			if body == null:
+				return null
+			if node.op == "is_grounded":
+				return body.is_on_floor()
+			var velocity: Vector3 = tx.velocities.get(id, body.velocity)
+			if not _valid_vector(velocity, MAX_VELOCITY):
+				_reject("Velocidade fora dos limites da cena.")
+				return null
+			return velocity[VELOCITY_AXES[node.op]]
+		"joystick_x", "joystick_y", "button_pressed":
+			return _input_value(node.op, int(args[0]), tx)
+		"not":
+			var operand: Variant = _evaluate(args[0], tx)
+			return null if operand == null else not operand
+		"and", "or":
+			var left: Variant = _evaluate(args[0], tx)
+			if left == null:
+				return null
+			if (node.op == "and" and not left) or (node.op == "or" and left):
+				return left
+			return _evaluate(args[1], tx)
+		"add", "subtract", "multiply", "divide", "less_than", "greater_than", "equal":
 			var left: Variant = _evaluate(args[0], tx)
 			if left == null:
 				return null
 			var right: Variant = _evaluate(args[1], tx)
 			if right == null:
 				return null
-			if node.op == "less_than":
-				return left < right
-			var result: float = left + right
+			var result: float
+			match node.op:
+				"less_than": return left < right
+				"greater_than": return left > right
+				"equal": return left == right
+				"add": result = left + right
+				"subtract": result = left - right
+				"multiply": result = left * right
+				"divide":
+					if right == 0.0:
+						_reject("Divisão por zero.")
+						return null
+					result = left / right
 			if _valid_number(result):
 				return result
 			_reject("Resultado numérico fora dos limites.")
 	return null
 
-func _position(id: int, tx: Dictionary) -> Variant:
+func _input_value(op: String, id: int, tx: Dictionary) -> Variant:
+	var key := "%s:%d" % [op, id]
+	if tx.inputs.has(key):
+		return tx.inputs[key]
+	if not _read_input.is_valid():
+		_reject("Leitor de controles indisponível.")
+		return null
+	var value: Variant = _read_input.call(op, id)
+	if op == "button_pressed":
+		if not value is bool:
+			_reject("O botão deve fornecer um valor lógico válido.")
+			return null
+	elif not _valid_number(value) or absf(float(value)) > 1.0:
+		_reject("O eixo do joystick deve estar entre -1 e 1.")
+		return null
+	else:
+		value = float(value)
+	tx.inputs[key] = value
+	return value
+
+func _character(id: int, tx: Dictionary) -> CharacterBody3D:
+	var node := _live_node(id, tx)
+	if node != null and not node is CharacterBody3D:
+		_reject("A física exige um Personagem válido: %d." % id)
+		return null
+	return node as CharacterBody3D
+
+func _live_node(id: int, tx: Dictionary) -> Node3D:
 	if not tx.nodes.has(id):
 		var node: Variant = _resolve.call(id)
 		if not node is Object or not is_instance_valid(node) or not node is Node3D:
@@ -332,11 +443,17 @@ func _position(id: int, tx: Dictionary) -> Variant:
 	if not is_instance_valid(live):
 		_reject("Objeto removido durante a execução: %d." % id)
 		return null
+	return live
+
+func _position(id: int, tx: Dictionary) -> Variant:
+	var live := _live_node(id, tx)
+	if live == null:
+		return null
 	var position: Vector3 = tx.positions.get(id, live.position)
-	if not _valid_position(position):
+	if not _valid_vector(position, MAX_POSITION):
 		_reject("Posição do objeto fora dos limites da cena.")
 		return null
 	return position
 
-func _valid_position(position: Vector3) -> bool:
-	return position.is_finite() and absf(position.x) <= MAX_POSITION and absf(position.y) <= MAX_POSITION and absf(position.z) <= MAX_POSITION
+func _valid_vector(vector: Vector3, bound: float) -> bool:
+	return vector.is_finite() and absf(vector.x) <= bound and absf(vector.y) <= bound and absf(vector.z) <= bound

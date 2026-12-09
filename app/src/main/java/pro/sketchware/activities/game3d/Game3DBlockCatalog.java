@@ -22,6 +22,7 @@ import static pro.sketchware.activities.game3d.Game3DBlockCatalog.ResultKind.*;
  * Never use a display spec or its contents as executable code.
  */
 public final class Game3DBlockCatalog {
+    static final int MAX_CODE_SOURCE_LENGTH = 16_384;
     private static final Pattern NUMERIC_TEXT = Pattern.compile(
             "[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?");
     private static final Pattern OBJECT_ID_TEXT = Pattern.compile("[1-9][0-9]{0,9}");
@@ -35,6 +36,7 @@ public final class Game3DBlockCatalog {
         NUMBER_LITERAL("%d", "0", null),
         BOOLEAN_LITERAL("%m.bool", "true", null),
         VARIABLE_NAME("%s", "valor", null),
+        CODE_SOURCE("%s", "", null),
         OBJECT_ID("%m.game3dObject", "", null),
         NUMBER_EXPRESSION("%d", "0", NUMBER),
         BOOLEAN_EXPRESSION("%b", "", BOOLEAN);
@@ -58,6 +60,10 @@ public final class Game3DBlockCatalog {
 
         /** Validation of native input text only; does not traverse or validate a program graph. */
         public boolean acceptsNativeLiteral(String text) {
+            if (this == CODE_SOURCE) {
+                if (text == null || text.length() > MAX_CODE_SOURCE_LENGTH) return false;
+                return text.codePoints().noneMatch(cp -> cp >= 0xd800 && cp <= 0xdfff);
+            }
             if (text == null || text.length() > 64) return false;
             return switch (this) {
                 case NUMBER_LITERAL, NUMBER_EXPRESSION -> NUMERIC_TEXT.matcher(text).matches()
@@ -66,7 +72,7 @@ public final class Game3DBlockCatalog {
                 case VARIABLE_NAME -> VARIABLE_TEXT.matcher(text).matches();
                 case OBJECT_ID -> OBJECT_ID_TEXT.matcher(text).matches()
                         && Long.parseLong(text) <= Integer.MAX_VALUE;
-                case BOOLEAN_EXPRESSION -> false;
+                case BOOLEAN_EXPRESSION, CODE_SOURCE -> false;
             };
         }
     }
@@ -121,20 +127,49 @@ public final class Game3DBlockCatalog {
                     block("get_z", "posição Z de %m.game3dObject", NUMBER, 0, OBJECT_ID)),
             category("operators", "Operadores", 0xFF59C059,
                     block("number", "número %d", NUMBER, 0, NUMBER_LITERAL),
-                    block("boolean", "valor lógico %m.bool", BOOLEAN, 0, BOOLEAN_LITERAL),
                     block("add", "%d + %d", NUMBER, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
-                    block("less_than", "%d < %d", BOOLEAN, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION)),
+                    block("subtract", "%d − %d", NUMBER, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
+                    block("multiply", "%d × %d", NUMBER, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
+                    block("divide", "%d ÷ %d", NUMBER, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION)),
+            category("conditions", "Condições", 0xFF59A85B,
+                    block("boolean", "valor lógico %m.bool", BOOLEAN, 0, BOOLEAN_LITERAL),
+                    block("less_than", "%d < %d", BOOLEAN, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
+                    block("greater_than", "%d > %d", BOOLEAN, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
+                    block("equal", "%d = %d", BOOLEAN, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
+                    block("and", "%b e %b", BOOLEAN, 0, BOOLEAN_EXPRESSION, BOOLEAN_EXPRESSION),
+                    block("or", "%b ou %b", BOOLEAN, 0, BOOLEAN_EXPRESSION, BOOLEAN_EXPRESSION),
+                    block("not", "não %b", BOOLEAN, 0, BOOLEAN_EXPRESSION)),
             category("variables", "Variáveis", 0xFFEE7D16,
                     block("get_var", "valor de %s", NUMBER, 0, VARIABLE_NAME),
                     block("set_var", "definir %s como %d", STATEMENT, 0, VARIABLE_NAME, NUMBER_EXPRESSION)),
             category("control", "Controle", 0xFFE1A91A,
                     block("if", "se %b então", STATEMENT, 1, BOOLEAN_EXPRESSION),
-                    block("repeat", "repetir %d vezes", STATEMENT, 1, NUMBER_EXPRESSION)));
+                    block("repeat", "repetir %d vezes", STATEMENT, 1, NUMBER_EXPRESSION)),
+            category("input", "Controles", 0xFFCB6D21,
+                    block("joystick_x", "eixo X de %m.game3dObject", NUMBER, 0, OBJECT_ID),
+                    block("joystick_y", "eixo Y de %m.game3dObject", NUMBER, 0, OBJECT_ID),
+                    block("button_pressed", "%m.game3dObject pressionado", BOOLEAN, 0, OBJECT_ID)),
+            category("physics", "Física 3D", 0xFF407399,
+                    block("set_velocity", "definir velocidade de %m.game3dObject em X: %d Y: %d Z: %d", STATEMENT, 0,
+                            OBJECT_ID, NUMBER_EXPRESSION, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
+                    block("get_velocity_x", "velocidade X de %m.game3dObject", NUMBER, 0, OBJECT_ID),
+                    block("get_velocity_y", "velocidade Y de %m.game3dObject", NUMBER, 0, OBJECT_ID),
+                    block("get_velocity_z", "velocidade Z de %m.game3dObject", NUMBER, 0, OBJECT_ID),
+                    block("is_grounded", "%m.game3dObject no chão", BOOLEAN, 0, OBJECT_ID)),
+            category("source", "Código", 0xFF7558BC,
+                    block("add_source", "Add Source %s", STATEMENT, 0, CODE_SOURCE)));
 
     private static final List<EventDef> EVENTS = List.of(
             new EventDef("start", "Ao iniciar"),
-            new EventDef("update", "A cada atualização"));
+            new EventDef("update", "A cada atualização"),
+            new EventDef("button_press", "Ao pressionar o botão"),
+            new EventDef("trigger_enter", "Ao entrar no gatilho"),
+            new EventDef("trigger_exit", "Ao sair do gatilho"));
 
+    // Compatibility only. Never expose these blocks as new palette entries.
+    private static final CategoryDef RETIRED = category("legacy_input", "Legado", 0xFF756A62,
+            block("bind_joystick", "Legado: conectar joystick a %m.game3dObject", STATEMENT, 0, OBJECT_ID),
+            block("bind_jump", "Legado: conectar botão de pulo a %m.game3dObject", STATEMENT, 0, OBJECT_ID));
     private static final Map<String, BlockDef> BY_OP = index();
 
     private Game3DBlockCatalog() {}
@@ -142,6 +177,40 @@ public final class Game3DBlockCatalog {
     public static List<CategoryDef> categories() { return CATEGORIES; }
     public static List<EventDef> events() { return EVENTS; }
     public static BlockDef find(String op) { return BY_OP.get(op); }
+
+    public static boolean isRetired(String op) {
+        return "bind_joystick".equals(op) || "bind_jump".equals(op);
+    }
+
+    public static boolean isCharacterBinding(String op) {
+        return isRetired(op);
+    }
+
+    /** The scene shape required by a typed object picker, or null for an unrestricted object ID. */
+    public static String requiredObjectShape(String op) {
+        if (op == null) return null;
+        return switch (op) {
+            case "joystick_x", "joystick_y" -> "hud_joystick";
+            case "button_pressed" -> "hud_button";
+            case "set_velocity", "get_velocity_x", "get_velocity_y", "get_velocity_z", "is_grounded",
+                 "bind_joystick", "bind_jump" -> "character";
+            default -> null;
+        };
+    }
+
+    /** Match exact typed targets; screen-space HUD nodes are never valid world-transform targets. */
+    public static boolean acceptsObjectShape(String op, String actualShape) {
+        String requiredShape = requiredObjectShape(op);
+        if (requiredShape != null) return requiredShape.equals(actualShape);
+        if (op == null) return false;
+        return switch (op) {
+            case "set_xyz", "move_xyz" ->
+                    actualShape != null && !actualShape.startsWith("hud_") && !"physics_box".equals(actualShape);
+            case "get_x", "get_y", "get_z" ->
+                    actualShape != null && !actualShape.startsWith("hud_");
+            default -> true;
+        };
+    }
 
     public static EventDef findEvent(String id) {
         for (EventDef event : EVENTS) {
@@ -172,14 +241,16 @@ public final class Game3DBlockCatalog {
 
     private static Map<String, BlockDef> index() {
         Map<String, BlockDef> index = new LinkedHashMap<>();
-        for (CategoryDef category : CATEGORIES) {
-            for (BlockDef block : category.blocks()) {
-                if (index.put(block.op(), block) != null
-                        || !block.matchesNativeSpec()) {
-                    throw new IllegalStateException("Invalid 3D block definition: " + block.op());
-                }
+        for (CategoryDef category : CATEGORIES) indexCategory(category, index);
+        indexCategory(RETIRED, index);
+        return Collections.unmodifiableMap(index);
+    }
+
+    private static void indexCategory(CategoryDef category, Map<String, BlockDef> index) {
+        for (BlockDef block : category.blocks()) {
+            if (index.put(block.op(), block) != null || !block.matchesNativeSpec()) {
+                throw new IllegalStateException("Invalid 3D block definition: " + block.op());
             }
         }
-        return Collections.unmodifiableMap(index);
     }
 }

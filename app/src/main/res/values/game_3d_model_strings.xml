@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="game_3d_model_import_title">Importar modelo GLB</string>
+    <string name="game_3d_model_import_description">Escolha um GLB estático de até 8 MiB.</string>
+    <string name="game_3d_model_busy">Aguarde a operação com modelos em andamento.</string>
+    <string name="game_3d_model_picker_error">Não foi possível abrir o GLB pelo seletor de arquivos.</string>
+    <string name="game_3d_model_import_error">O modelo não foi importado</string>
+    <string name="game_3d_model_stale">O modelo foi copiado, mas não foi colocado na cena. Reabra a cena e tente de novo.</string>
+    <string name="game_3d_model_place">Toque na cena para inserir %1$s.</string>
+    <string name="game_3d_model_library_title">Modelos do projeto</string>
+    <string name="game_3d_model_library_description">Insira novamente um modelo GLB já importado.</string>
+    <string name="game_3d_model_library_empty">Ainda não há modelos GLB neste projeto.</string>
+    <string name="game_3d_model_library_error">Não foi possível abrir a biblioteca de modelos.</string>
+    <string name="game_3d_model_library_invalid">O GLB não está disponível ou foi danificado. Nenhum objeto foi colocado.</string>
+    <string name="game_3d_model_library_stale">O modelo não foi colocado. Abra a biblioteca na cena em que quer inserir o modelo.</string>
+    <string name="game_3d_model_library_duplicate">%1$s (%2$s)</string>
+</resources>
