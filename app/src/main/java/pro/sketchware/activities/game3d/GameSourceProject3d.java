@@ -19,6 +19,7 @@ final class GameSourceProject3d {
     private static final int AUTHORING_LIMIT = 12 * 1024 * 1024;
     private final Game3DSceneCollection collection;
     private final TreeMap<Integer, JsonObject> source = new TreeMap<>();
+    private final TreeMap<Integer, JsonObject> floating = new TreeMap<>();
 
     private GameSourceProject3d(Game3DSceneCollection collection) { this.collection = collection; }
 
@@ -35,26 +36,39 @@ final class GameSourceProject3d {
                 checkCanonicalSize(object);
                 return fromCollection(object);
             }
-            if (!object.keySet().equals(Set.of("format", "version", "collection", "source_code"))
-                    || !object.get("version").isJsonPrimitive() || !object.getAsJsonPrimitive("version").isNumber()
-                    || !"1".equals(object.get("version").getAsString())) throw new IOException();
+            var version = object.get("version");
+            if (version == null || !version.isJsonPrimitive() || !version.getAsJsonPrimitive().isNumber()) {
+                throw new IOException();
+            }
+            boolean carriesFloating = "2".equals(version.getAsString());
+            if ((!carriesFloating && !"1".equals(version.getAsString()))
+                    || !object.keySet().equals(carriesFloating
+                    ? Set.of("format", "version", "collection", "source_code", "floating_blocks")
+                    : Set.of("format", "version", "collection", "source_code"))) throw new IOException();
             JsonObject canonical = object.getAsJsonObject("collection");
             checkCanonicalSize(canonical);
             var project = fromCollection(canonical);
             for (var entry : object.getAsJsonArray("source_code")) {
-                if (!entry.isJsonObject() || !entry.getAsJsonObject().keySet().equals(Set.of("scene_id", "events"))) {
-                    throw new IOException();
-                }
-                var stored = entry.getAsJsonObject();
-                var idValue = stored.get("scene_id");
-                if (!idValue.isJsonPrimitive() || !idValue.getAsJsonPrimitive().isNumber()
-                        || !idValue.getAsString().matches("[1-9][0-9]{0,9}")) throw new IOException();
-                int id = Integer.parseInt(idValue.getAsString());
+                var stored = requireEntry(entry);
+                int id = storedSceneId(stored);
                 if (project.readScene(id) == null || project.source.containsKey(id)) throw new IOException();
                 var events = stored.getAsJsonObject("events");
                 if (events.isEmpty() || !GameSource3d.EVENTS.containsAll(events.keySet())) throw new IOException();
                 for (var event : events.entrySet()) GameSource3d.checkSource(string(event.getValue()));
                 project.source.put(id, events.deepCopy());
+            }
+            if (carriesFloating) {
+                for (var entry : object.getAsJsonArray("floating_blocks")) {
+                    var stored = requireEntry(entry);
+                    int id = storedSceneId(stored);
+                    var events = stored.getAsJsonObject("events");
+                    if (project.floating.containsKey(id) || events.isEmpty()) throw new IOException();
+                    for (var event : events.entrySet()) {
+                        var islands = event.getValue().getAsJsonArray();
+                        if (islands.isEmpty()) throw new IOException();
+                        project.writeFloating(id, event.getKey(), islands);
+                    }
+                }
             }
             return project;
         } catch (RuntimeException invalid) {
@@ -62,32 +76,52 @@ final class GameSourceProject3d {
         }
     }
 
+    private static JsonObject requireEntry(JsonElement entry) throws IOException {
+        if (!entry.isJsonObject() || !entry.getAsJsonObject().keySet().equals(Set.of("scene_id", "events"))) {
+            throw new IOException();
+        }
+        return entry.getAsJsonObject();
+    }
+
+    private static int storedSceneId(JsonObject stored) throws IOException {
+        var id = stored.get("scene_id");
+        if (!id.isJsonPrimitive() || !id.getAsJsonPrimitive().isNumber()
+                || !id.getAsString().matches("[1-9][0-9]{0,9}")) throw new IOException();
+        return Integer.parseInt(id.getAsString());
+    }
+
     void save(Path path) throws IOException {
         if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) open(path);
         var canonical = visualCollection();
         checkCanonicalSize(canonical);
-        if (source.isEmpty()) {
+        if (source.isEmpty() && floating.isEmpty()) {
             Game3DSceneCollection.writeObjectFile(path, canonical, Game3DSceneCollection.FILE_LIMIT);
             return;
         }
         var stored = new JsonObject();
         stored.addProperty("format", FORMAT);
-        stored.addProperty("version", 1);
+        stored.addProperty("version", floating.isEmpty() ? 1 : 2);
         stored.add("collection", canonical);
+        stored.add("source_code", storedEvents(source));
+        if (!floating.isEmpty()) stored.add("floating_blocks", storedEvents(floating));
+        Game3DSceneCollection.writeObjectFile(path, stored, AUTHORING_LIMIT);
+    }
+
+    private static JsonArray storedEvents(TreeMap<Integer, JsonObject> eventsByScene) {
         var entries = new JsonArray();
-        for (var item : source.entrySet()) {
+        for (var item : eventsByScene.entrySet()) {
             var entry = new JsonObject();
             entry.addProperty("scene_id", item.getKey());
             entry.add("events", item.getValue().deepCopy());
             entries.add(entry);
         }
-        stored.add("source_code", entries);
-        Game3DSceneCollection.writeObjectFile(path, stored, AUTHORING_LIMIT);
+        return entries;
     }
 
     GameSourceProject3d copy() {
         var draft = fromCollection(visualCollection());
         source.forEach((id, events) -> draft.source.put(id, events.deepCopy()));
+        floating.forEach((id, events) -> draft.floating.put(id, events.deepCopy()));
         return draft;
     }
     JsonObject visualCollection() { return collection.snapshot(); }
@@ -102,12 +136,52 @@ final class GameSourceProject3d {
     int duplicateScene(int id, String name) {
         int added = collection.duplicate(id, name);
         if (added != 0 && source.containsKey(id)) source.put(added, source.get(id).deepCopy());
+        if (added != 0 && floating.containsKey(id)) floating.put(added, floating.get(id).deepCopy());
         return added;
     }
     boolean deleteScene(int id) {
         if (!collection.deleteScene(id)) return false;
         source.remove(id);
+        floating.remove(id);
         return true;
+    }
+
+    JsonObject readFloatingScene(int id) {
+        var events = floating.get(id);
+        return events == null ? new JsonObject() : events.deepCopy();
+    }
+
+    boolean matchesFloating(int id, Game3DNativeDocument document) {
+        return document.matchesFloating(floating.get(id));
+    }
+
+    boolean replaceEditorScene(int id, JsonObject graph, JsonObject islandsByEvent) {
+        if (!Game3DNativeDocument.validFloatingScene(islandsByEvent)) return false;
+        if (!collection.replaceScene(id, graph)) return false;
+        if (islandsByEvent.isEmpty()) floating.remove(id);
+        else floating.put(id, islandsByEvent.deepCopy());
+        return true;
+    }
+
+    JsonArray readFloating(int id, String event) {
+        var events = floating.get(id);
+        return events != null && events.has(event) ? events.getAsJsonArray(event).deepCopy() : new JsonArray();
+    }
+
+    void writeFloating(int id, String event, JsonArray islands) {
+        requireScene(id);
+        if (Game3DBlockCatalog.findEvent(event) == null || islands == null) {
+            throw new IllegalArgumentException("Rascunho de blocos inválido.");
+        }
+        Game3DFloatingBlocksCodec.validate(islands);
+        if (islands.isEmpty()) {
+            var events = floating.get(id);
+            if (events == null) return;
+            events.remove(event);
+            if (events.isEmpty()) floating.remove(id);
+        } else {
+            floating.computeIfAbsent(id, ignored -> new JsonObject()).add(event, islands.deepCopy());
+        }
     }
 
     boolean hasLegacySource() { return !source.isEmpty(); }

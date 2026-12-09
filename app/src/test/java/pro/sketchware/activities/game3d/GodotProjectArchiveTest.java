@@ -62,7 +62,9 @@ public final class GodotProjectArchiveTest {
             assertEquals(model, read(zip, "scene3d.json"));
             assertEquals("game3d/export/graph_project.godot", read(zip, "project.godot"));
             assertEquals("game3d/scene_playtest.gd", read(zip, "game3d/scene_playtest.gd"));
-            assertEquals(15, zip.size());
+            assertEquals(17, zip.size());
+            assertEquals("game3d/glb_character_loader.gd", read(zip, "game3d/glb_character_loader.gd"));
+            assertEquals("game3d/scene_hud_overlay.gd", read(zip, "game3d/scene_hud_overlay.gd"));
             assertEquals("game3d/glb_static_model_loader.gd", read(zip, "game3d/glb_static_model_loader.gd"));
             assertEquals("game3d/scene_block_program.gd", read(zip, "game3d/scene_block_program.gd"));
             assertEquals(null, zip.getEntry("game3d/workbench.gd"));

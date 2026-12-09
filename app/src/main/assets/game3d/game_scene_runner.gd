@@ -11,7 +11,10 @@ const Collection = preload("scene_collection.gd")
 const Playtest = preload("scene_playtest.gd")
 const Graph = preload("scene_graph.gd")
 const ModelLoader = preload("glb_static_model_loader.gd")
+const CharacterLoader = preload("glb_character_loader.gd")
+const HudOverlay = preload("scene_hud_overlay.gd")
 const BUNDLE_MODELS := "res://game3d-models/"
+const BUNDLE_CHARACTER_MODELS := "res://game3d-character-models/"
 
 var last_error := ""
 
@@ -33,16 +36,19 @@ var _active_id := 0
 var _active_name := ""
 var _changing := false
 var _asset_resolver: Callable
+var _image_source: Callable
+var _character_model_source: Callable
 
 ## Opening is atomic: malformed projects leave the running scene intact.
-func open_project(snapshot: Dictionary, asset_resolver: Callable = Callable()) -> bool:
+func open_project(snapshot: Dictionary, asset_resolver: Callable = Callable(),
+		image_source: Callable = Callable(), character_model_source: Callable = Callable()) -> bool:
 	last_error = ""
 	if _changing:
 		return _reject("Uma troca de cena já está em andamento.")
 	var collection := Collection.new()
 	if not collection.load_snapshot(snapshot):
 		return _reject("Coleção de cenas 3D inválida.")
-	return _activate(collection, collection.initial_id(), asset_resolver)
+	return _activate(collection, collection.initial_id(), asset_resolver, image_source, character_model_source)
 
 ## Optional hook for a standalone host carrying a bundled SceneCollection.
 ## The caller names the trusted resource; loading uses the collection's bounded
@@ -55,7 +61,7 @@ func open_bundle(path: String, asset_resolver: Callable = Callable()) -> bool:
 	if not collection.open(path):
 		return _reject("Não foi possível abrir as cenas 3D exportadas.")
 	var source := asset_resolver if asset_resolver.is_valid() else _read_bundled_asset
-	return _activate(collection, collection.initial_id(), source)
+	return _activate(collection, collection.initial_id(), source, HudOverlay.read_bundled_image, _read_bundled_character_model)
 
 ## Detached metadata in project order, retained while stopped.
 func list_scenes() -> Array:
@@ -66,7 +72,7 @@ func switch_scene(id: int) -> bool:
 	last_error = ""
 	if _changing or _project == null or id <= 0:
 		return _reject("Selecione uma cena válida para jogar.")
-	return id == current_scene_id or _activate(_project, id, _asset_resolver)
+	return id == current_scene_id or _activate(_project, id, _asset_resolver, _image_source, _character_model_source)
 
 ## Restart only the current scene, not the project's initial scene.
 func restart_current() -> bool:
@@ -74,7 +80,7 @@ func restart_current() -> bool:
 	var id := current_scene_id
 	if _changing or id <= 0:
 		return _reject("Não há cena ativa para reiniciar.")
-	return _activate(_project, id, _asset_resolver)
+	return _activate(_project, id, _asset_resolver, _image_source, _character_model_source)
 
 ## Stop gameplay immediately. Labels and scene IDs remain available for resume.
 func stop() -> void:
@@ -89,7 +95,8 @@ func _reject(message: String) -> bool:
 	last_error = message
 	return false
 
-func _activate(collection: RefCounted, id: int, source: Callable) -> bool:
+func _activate(collection: RefCounted, id: int, source: Callable, image_source: Callable,
+		character_model_source: Callable) -> bool:
 	var document: Dictionary = collection.read_scene(id)
 	if document.is_empty():
 		return _reject("Cena 3D não encontrada.")
@@ -102,7 +109,7 @@ func _activate(collection: RefCounted, id: int, source: Callable) -> bool:
 		return _reject("Nome da cena 3D inválido.")
 
 	var candidate := Playtest.new()
-	if not candidate.configure(document, null, source):
+	if not candidate.configure(document, null, source, image_source, character_model_source):
 		var error := candidate.last_error
 		candidate.free()
 		return _reject(error)
@@ -111,6 +118,8 @@ func _activate(collection: RefCounted, id: int, source: Callable) -> bool:
 	_remove_active()
 	_project = collection
 	_asset_resolver = source
+	_image_source = image_source
+	_character_model_source = character_model_source
 	_active = candidate
 	_active_id = id
 	_active_name = label
@@ -123,13 +132,19 @@ func _activate(collection: RefCounted, id: int, source: Callable) -> bool:
 ## Only content-addressed objects in the export's fixed resource tree can
 ## be read, and the playtest verifies the bytes match the digest before use.
 func _read_bundled_asset(digest: String) -> PackedByteArray:
+	return _read_glb(digest, BUNDLE_MODELS, ModelLoader.MAX_FILE)
+
+func _read_bundled_character_model(digest: String) -> PackedByteArray:
+	return _read_glb(digest, BUNDLE_CHARACTER_MODELS, CharacterLoader.MAX_FILE)
+
+func _read_glb(digest: String, directory: String, maximum: int) -> PackedByteArray:
 	if not Graph.is_model_asset_id(digest):
 		return PackedByteArray()
-	var file := FileAccess.open(BUNDLE_MODELS + digest + ".glb", FileAccess.READ)
+	var file := FileAccess.open(directory + digest + ".glb", FileAccess.READ)
 	if file == null:
 		return PackedByteArray()
 	var size := file.get_length()
-	if size < 28 or size > ModelLoader.MAX_FILE:
+	if size < 28 or size > maximum:
 		file.close()
 		return PackedByteArray()
 	var bytes := file.get_buffer(size)

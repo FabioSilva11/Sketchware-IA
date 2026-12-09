@@ -35,7 +35,9 @@ public class Game3DBlockCatalogTest {
                 "less_than", "set_xyz", "move_xyz", "set_var", "if", "repeat",
                 "subtract", "multiply", "divide", "greater_than", "equal", "and", "or", "not",
                 "add_source", "joystick_x", "joystick_y", "button_pressed", "set_velocity",
-                "get_velocity_x", "get_velocity_y", "get_velocity_z", "is_grounded"), ids);
+                "get_velocity_x", "get_velocity_y", "get_velocity_z", "is_grounded", "set_hud_text", "set_hud_bar",
+                "absolute", "minimum", "maximum", "remainder", "less_or_equal", "greater_or_equal", "not_equal",
+                "play_character_animation", "stop_character_animation"), ids);
         assertNull(Game3DBlockCatalog.find("setPos"));
         assertNull(Game3DBlockCatalog.find("start"));
         assertNull(Game3DBlockCatalog.find(null));

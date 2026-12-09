@@ -38,7 +38,7 @@ public class GodotSceneCollectionArchiveTest {
             zip.stream().forEach(entry -> entries.add(entry.getName()));
             assertEquals(Set.of("project.godot", "scene-collection-v1.json",
                     "game3d/collection_play.tscn", "game3d/collection_play.gd", "game3d/game_scene_runner.gd",
-                    "game3d/glb_static_model_loader.gd",
+                    "game3d/glb_static_model_loader.gd", "game3d/glb_character_loader.gd", "game3d/scene_hud_overlay.gd",
                     "game3d/scene_collection.gd", "game3d/scene_graph.gd", "game3d/scene_model.gd",
                     "game3d/scene_playtest.gd", "game3d/scene_block_program.gd", "game3d/editor_scene_renderer.gd",
                     "game3d/demo_3d.tscn", "game3d/demo_3d.gd", "Godot-LICENSE.txt", "Godot-COPYRIGHT.txt"), entries);

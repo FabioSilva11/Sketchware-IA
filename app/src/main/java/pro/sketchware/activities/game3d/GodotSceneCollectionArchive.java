@@ -28,10 +28,12 @@ final class GodotSceneCollectionArchive {
             {"game3d/collection_play.gd", "game3d/export/collection_play.gd"},
             {"game3d/game_scene_runner.gd", "game3d/game_scene_runner.gd"},
             {"game3d/glb_static_model_loader.gd", "game3d/glb_static_model_loader.gd"},
+            {"game3d/glb_character_loader.gd", "game3d/glb_character_loader.gd"},
             {"game3d/scene_collection.gd", "game3d/scene_collection.gd"},
             {"game3d/scene_graph.gd", "game3d/scene_graph.gd"},
             {"game3d/scene_model.gd", "game3d/scene_model.gd"},
             {"game3d/scene_playtest.gd", "game3d/scene_playtest.gd"},
+            {"game3d/scene_hud_overlay.gd", "game3d/scene_hud_overlay.gd"},
             {"game3d/scene_block_program.gd", "game3d/scene_block_program.gd"},
             {"game3d/editor_scene_renderer.gd", "game3d/editor_scene_renderer.gd"},
             {"game3d/demo_3d.tscn", "game3d/demo_3d.tscn"},
@@ -65,6 +67,11 @@ final class GodotSceneCollectionArchive {
 
     static void write(Path output, Game3DSceneCollection collection, GodotProjectArchive.AssetSource assets,
                       Path projectDirectory, Path privateStage) throws IOException {
+        write(output, collection, assets, projectDirectory, privateStage, null);
+    }
+
+    static void write(Path output, Game3DSceneCollection collection, GodotProjectArchive.AssetSource assets,
+                      Path projectDirectory, Path privateStage, Game3DHudImageAssets images) throws IOException {
         if (collection == null) throw new GodotProjectArchive.MissingSceneException();
         var snapshot = collection.snapshot();
         // Pathless callers retain the old guarantee. The editor supplies a verified vault.
@@ -89,17 +96,22 @@ final class GodotSceneCollectionArchive {
         if (Files.isSymbolicLink(destination)) throw new IOException("ZIP destination must not be a link");
         try (var prepared = projectDirectory == null ? null
                 : Game3DModelArchiveAssets.prepareCollection(projectDirectory, validated, privateStage)) {
-            writeArchive(destination, document, assets, prepared);
+            writeArchive(destination, document, assets, prepared, Game3DHudImageArchive.prepare(validated, images),
+                    Game3DCharacterArchiveAssets.prepare(validated, projectDirectory));
         }
     }
 
     private static void writeArchive(Path destination, byte[] document, GodotProjectArchive.AssetSource assets,
-                                     Game3DModelArchiveAssets.Prepared prepared) throws IOException {
+                                     Game3DModelArchiveAssets.Prepared prepared,
+                                     java.util.List<Game3DHudImageAssets.Verified> images,
+                                     java.util.List<Game3DCharacterAssets.Verified> characters) throws IOException {
         Path temporary = Files.createTempFile(destination.getParent(), "scene-collection-", ".tmp");
         try {
             try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(temporary))) {
                 writeEntry(zip, COLLECTION_ENTRY, new ByteArrayInputStream(document), Game3DSceneCollection.FILE_LIMIT);
                 if (prepared != null) prepared.writeTo(zip);
+                Game3DHudImageArchive.writeTo(zip, images);
+                Game3DCharacterArchiveAssets.writeTo(zip, characters);
                 for (String[] mapping : BUNDLED_FILES) {
                     try (InputStream input = assets.open(mapping[1])) {
                         if (input == null) throw new IOException("Missing bundled Godot asset: " + mapping[1]);
@@ -117,9 +129,12 @@ final class GodotSceneCollectionArchive {
     }
 
     // Model references are not portable until the verified GLB vault is bundled.
-    static void requirePortable(JsonObject document) throws UnsupportedModelException {
+    static void requirePortable(JsonObject document) throws UnsupportedModelException, GodotProjectArchive.InvalidSceneException {
         for (JsonElement value : document.getAsJsonArray("objects")) {
             var object = value.getAsJsonObject();
+            if (object.has("character_visual") || "hud_image".equals(object.get("shape").getAsString())) {
+                throw new GodotProjectArchive.InvalidSceneException();
+            }
             if ("model".equals(object.get("shape").getAsString()) || object.has("asset_id")) {
                 throw new UnsupportedModelException();
             }

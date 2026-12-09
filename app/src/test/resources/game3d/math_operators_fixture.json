@@ -1,0 +1,28 @@
+{
+  "start": [
+    {"op":"if","args":[{"op":"and","args":[
+      {"op":"less_or_equal","args":[{"op":"number","args":[2]},{"op":"number","args":[2]}]},
+      {"op":"and","args":[
+        {"op":"greater_or_equal","args":[{"op":"number","args":[3]},{"op":"number","args":[2]}]},
+        {"op":"not_equal","args":[{"op":"number","args":[2]},{"op":"number","args":[3]}]}
+      ]}
+    ]}],"body":[
+      {"op":"set_var","args":["score",{"op":"minimum","args":[
+        {"op":"absolute","args":[{"op":"number","args":[-12.5]}]},
+        {"op":"maximum","args":[
+          {"op":"number","args":[-1]},
+          {"op":"remainder","args":[{"op":"number","args":[27.5]},{"op":"number","args":[7]}]}
+        ]}
+      ]}]},
+      {"op":"set_var","args":["signedRemainder",{"op":"remainder","args":[{"op":"number","args":[-27.5]},{"op":"number","args":[7]}]}]}
+    ]}
+  ],
+  "update": [
+    {"op":"set_var","args":["score",{"op":"number","args":[77]}]},
+    {"op":"move_xyz","args":[1,{"op":"number","args":[2]},{"op":"number","args":[0]},{"op":"number","args":[0]}]},
+    {"op":"set_var","args":["signedRemainder",{"op":"remainder","args":[{"op":"number","args":[5]},{"op":"number","args":[-0.0]}]}]}
+  ],
+  "button_press": [
+    {"op":"set_var","args":["score",{"op":"divide","args":[{"op":"number","args":[5]},{"op":"number","args":[0]}]}]}
+  ]
+}

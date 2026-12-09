@@ -42,6 +42,8 @@ public final class Game3DPreviewActivity extends GodotActivity {
     private String snapshot = "";
     private Path snapshotFile;
     private Game3DModelAssets models;
+    private Game3DHudImageAssets images;
+    private Game3DCharacterAssets characters;
 
     private static Path cache(Context context) {
         return context.getCacheDir().toPath().resolve("game3d_playtest");
@@ -94,7 +96,11 @@ public final class Game3DPreviewActivity extends GodotActivity {
         String projectId = getIntent().getStringExtra(PROJECT);
         if (projectId != null && projectId.matches("[0-9]{1,18}")) {
             Path data = Path.of(WorkspacePathManager.b(projectId));
-            if (Files.isDirectory(data, LinkOption.NOFOLLOW_LINKS)) models = new Game3DModelAssets(data);
+            if (Files.isDirectory(data, LinkOption.NOFOLLOW_LINKS)) {
+                models = new Game3DModelAssets(data);
+                images = new Game3DHudImageAssets(data, new Game3DHudImageAndroidDecoder());
+                characters = new Game3DCharacterAssets(data);
+            }
         }
         super.onCreate(state);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -150,7 +156,11 @@ public final class Game3DPreviewActivity extends GodotActivity {
     public final class RuntimeBridge extends GodotPlugin {
         RuntimeBridge(Godot godot) { super(godot); }
         @NonNull @Override public String getPluginName() { return "Sketchware3DPlaytest"; }
+        @UsedByGodot public byte[] character_bytes(String id) { return Game3DCharacterAssets.renderBytes(characters, id); }
         @UsedByGodot public byte[] model_bytes(String id) { return Game3DModelAssets.renderBytes(models, id); }
+        @UsedByGodot public byte[] image_bytes(String id, String format) {
+            return Game3DHudImageAssets.renderBytes(images, id, format);
+        }
         @UsedByGodot public String scene_json() { return snapshot; }
         @UsedByGodot public void playtest_failed() { runOnUiThread(Game3DPreviewActivity.this::previewFailed); }
     }

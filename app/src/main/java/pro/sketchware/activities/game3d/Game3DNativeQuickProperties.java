@@ -36,7 +36,7 @@ import pro.sketchware.R;
 
 /** The same XML property rail as the 2D editor, bound only to a 3D document. */
 final class Game3DNativeQuickProperties {
-    enum Field { NAME, POSITION, POSITION_AND_SIZE, TRANSFORM, ROTATION, SCALE, STATE, COMPONENT, BOX_COLLIDER, CAMERA_PREVIEW, POINT_LIGHT, SPAWN_LINK, PHYSICS_BOX, WORLD_TEXT, PARTICLES }
+    enum Field { NAME, POSITION, POSITION_AND_SIZE, TRANSFORM, ROTATION, SCALE, STATE, COMPONENT, BOX_COLLIDER, CAMERA_PREVIEW, POINT_LIGHT, SPAWN_LINK, CHARACTER_APPEARANCE, PHYSICS_BOX, WORLD_TEXT, PARTICLES, HUD_TEXT, HUD_BAR, HUD_IMAGE }
 
     interface Callbacks {
         List<JsonObject> objects();
@@ -264,6 +264,9 @@ final class Game3DNativeQuickProperties {
             return;
         }
         if ("character".equals(propertyText(object, "shape", ""))) {
+            var visual = object.getAsJsonObject("character_visual");
+            card(R.drawable.ic_person_grey600_24dp, "Aparência", visual == null ? "Cápsula" : "Modelo GLB",
+                    () -> callbacks.inspect(id, Field.CHARACTER_APPEARANCE));
             int linked = object.has("spawn_point_id") ? object.get("spawn_point_id").getAsInt() : 0;
             String name = "Nenhum";
             for (JsonObject item : callbacks.objects()) {
@@ -298,6 +301,22 @@ final class Game3DNativeQuickProperties {
                     object.get("locked").getAsBoolean() ? "Bloqueada" : visible ? "Visível" : "Oculta",
                     () -> callbacks.inspect(id, Field.STATE));
             card(R.drawable.ic_mtrl_center, "Focar", null, () -> callbacks.focusObject(id));
+            return;
+        }
+        String hudShape = propertyText(object, "shape", "");
+        if (Game3DNativeDocument.isPositionedHud(hudShape) && !"hud_joystick".equals(hudShape)) {
+            var style = object.getAsJsonObject(hudShape);
+            boolean bar = "hud_bar".equals(hudShape);
+            boolean image = "hud_image".equals(hudShape);
+            card(image ? R.drawable.ic_mtrl_preview : bar ? R.drawable.ic_mtrl_progress_bar : R.drawable.ic_mtrl_formattext,
+                    image ? "Pos. e tamanho" : bar ? "Valor e posição" : "Texto e posição",
+                    image ? style.get("format").getAsString().toUpperCase(Locale.ROOT)
+                            : bar ? style.get("value").getAsInt() + "%" : style.get("text").getAsString(),
+                    () -> callbacks.inspect(id, image ? Field.HUD_IMAGE : bar ? Field.HUD_BAR : Field.HUD_TEXT));
+            card(R.drawable.ic_mtrl_tune, "Estado",
+                    object.get("locked").getAsBoolean() ? "Bloqueado"
+                            : object.get("visible").getAsBoolean() && object.get("active").getAsBoolean() ? "Visível" : "Oculto",
+                    () -> callbacks.inspect(id, Field.STATE));
             return;
         }
         if (Game3DNativeDocument.isHudObject(object)) {

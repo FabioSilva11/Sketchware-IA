@@ -87,6 +87,12 @@
                             android:id="@id/godot_fragment_container"
                             android:layout_width="match_parent"
                             android:layout_height="match_parent" />
+
+                        <pro.sketchware.activities.game3d.Game3DNativeHudOverlay
+                            android:id="@+id/game3d_native_hud_overlay"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:importantForAccessibility="no" />
                     </FrameLayout>
 
                 </LinearLayout>

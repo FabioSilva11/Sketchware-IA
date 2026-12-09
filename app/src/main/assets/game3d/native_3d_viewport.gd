@@ -34,6 +34,13 @@ var _pending_selection := 0
 var _is_ready := false
 var _grid_visible := true
 var _placement_enabled := false
+var _navigation_locked := false
+var _body_id := 0
+var _body_pointer := MOUSE_POINTER
+var _body_plane := Plane()
+var _body_grab := Vector3.ZERO
+var _body_local := Vector3.ZERO
+var _body_parent_inverse := Basis.IDENTITY
 var _touches: Dictionary = {}
 var _first_point := Vector2.ZERO
 var _moved := false
@@ -54,6 +61,9 @@ func _ready() -> void:
 func set_asset_resolver(resolver: Callable) -> void:
 	_renderer.set_asset_resolver(resolver)
 
+func set_character_model_source(resolver: Callable) -> void:
+	_renderer.set_character_model_source(resolver)
+
 ## Reject malformed documents without changing the displayed scene.
 func apply_document(doc: Dictionary, selected_id: int, revision: int = 0) -> bool:
 	var graph := Graph.new()
@@ -69,18 +79,24 @@ func apply_document(doc: Dictionary, selected_id: int, revision: int = 0) -> boo
 	return true
 
 func choose_view(key: String) -> bool:
-	if not _navigation.choose_view(key, game_camera):
+	if _navigation_locked or not _navigation.choose_view(key, game_camera):
 		return false
 	_cancel_move()
 	return true
 
 func focus_selected() -> bool:
 	var id := _renderer.selected_id
-	if id == 0 or _renderer.get_node(id) == null:
+	if _navigation_locked or id == 0 or _renderer.get_node(id) == null:
 		return false
 	_cancel_move()
 	_navigation.set_focus(_renderer.node_world_position(id))
 	return true
+
+## Locks only the editing camera. Never use the gameplay camera or a scene flag.
+func set_navigation_locked(locked: bool) -> void:
+	if _navigation_locked != locked:
+		_clear_gestures()
+		_navigation_locked = locked
 
 func set_grid_visible(visible_value: bool) -> void:
 	_grid_visible = visible_value
@@ -146,7 +162,7 @@ func _tap(point: Vector2) -> void:
 		object_selected.emit(_renderer.pick(_camera, point))
 
 func _begin_move(pointer: int, screen: Vector2) -> void:
-	if not (_move_enabled or _scale_enabled) or _placement_enabled or _navigation.mode == "camera":
+	if not (_move_enabled or _scale_enabled or _navigation_locked) or _placement_enabled or _navigation.mode == "camera":
 		return
 	# Renderer selection already excludes hidden, inactive and locked nodes,
 	# including those under a hidden or locked parent.
@@ -154,18 +170,73 @@ func _begin_move(pointer: int, screen: Vector2) -> void:
 	var node := _renderer.get_node(id)
 	if node == null or not node.is_visible_in_tree():
 		return
-	if _scale_enabled:
-		_scale_drag.begin(_camera, pointer, id, _revision, node.global_position, screen,
-			node.scale, _renderer.scale_directions(id))
+	if _scale_enabled and _scale_drag.begin(_camera, pointer, id, _revision, node.global_position, screen,
+			node.scale, _renderer.scale_directions(id)):
 		return
 	var parent := node.get_parent_node_3d()
 	var basis := parent.global_basis if parent != null else Basis.IDENTITY
 	if not basis.is_finite() or basis.determinant() == 0.0:
 		return
-	_move_drag.begin(_camera, pointer, id, _revision, node.global_position, screen,
-		node.position, basis.inverse(), _snap_step)
+	var inverse := basis.inverse()
+	if _move_enabled and _move_drag.begin(_camera, pointer, id, _revision, node.global_position, screen,
+			node.position, inverse, _snap_step):
+		return
+	# A body drag never changes selection before obtaining the revision: Java
+	# will accept move proposals only for the current selected document/ID.
+	if not _navigation_locked or _renderer.pick(_camera, screen) != id:
+		return
+	var forward := _camera.global_basis.z
+	var normal := Vector3.UP
+	# Front/side views make the ground edge-on. Use their visible world plane.
+	if absf(forward.y) < 0.2:
+		normal = Vector3.RIGHT if absf(forward.x) > absf(forward.z) else Vector3.BACK
+	var plane := Plane(normal, node.global_position)
+	var grab: Variant = _body_hit(screen, plane)
+	if not grab is Vector3 or not inverse.is_finite():
+		return
+	_body_id = id
+	_body_pointer = pointer
+	_body_plane = plane
+	_body_grab = grab
+	_body_local = node.position
+	_body_parent_inverse = inverse
+
+func _body_hit(screen: Vector2, plane: Plane) -> Variant:
+	var result: Variant = plane.intersects_segment(
+		_camera.project_position(screen, _camera.near), _camera.project_position(screen, _camera.far))
+	return result if result is Vector3 and result.is_finite() else null
+
+func _body_proposal(screen: Vector2) -> Variant:
+	if not screen.is_finite():
+		return null
+	var hit: Variant = _body_hit(screen, _body_plane)
+	if not hit is Vector3:
+		return null
+	var delta: Vector3 = hit - _body_grab
+	if _snap_step > 0.0:
+		delta = delta.snapped(Vector3.ONE * _snap_step)
+	var position := _body_local + _body_parent_inverse * delta
+	if not position.is_finite():
+		return null
+	return position if maxf(absf(position.x), maxf(absf(position.y), absf(position.z))) <= Graph.MAX_POSITION else null
 
 func _finish_move(pointer: int, screen: Vector2, canceled := false) -> void:
+	if _body_id != 0:
+		var id := _body_id
+		var original := _body_local
+		var crossed_threshold := _moved
+		var candidate: Variant = null
+		if (not canceled and pointer == _body_pointer and screen.is_finite()
+				and _first_point.distance_to(screen) >= DRAG_THRESHOLD):
+			candidate = _body_proposal(screen)
+		_cancel_move()
+		if candidate is Vector3 and not original.is_equal_approx(candidate):
+			move_requested.emit(id, _revision, candidate)
+		# A new tap on the selected object must still reopen its properties
+		# when it did not cross the movement threshold.
+		elif not canceled and not crossed_threshold and _first_point.distance_to(screen) < DRAG_THRESHOLD:
+			_tap(screen)
+		return
 	if canceled or not screen.is_finite() or _first_point.distance_to(screen) < DRAG_THRESHOLD:
 		_cancel_move()
 		return
@@ -181,14 +252,25 @@ func _finish_move(pointer: int, screen: Vector2, canceled := false) -> void:
 		move_requested.emit(result.id, result.revision, result.position)
 
 func _drag_active() -> bool:
-	return _move_drag.axis() >= 0 or _scale_drag.id != 0
+	return _move_drag.axis() >= 0 or _scale_drag.id != 0 or _body_id != 0
 
-func _update_scale(pointer: int, screen: Vector2) -> void:
+func _update_transform(pointer: int, screen: Vector2) -> void:
+	if _body_id != 0:
+		_moved = true
+		if pointer == _body_pointer:
+			var position: Variant = _body_proposal(screen)
+			if position is Vector3:
+				_renderer.set_live_position(_body_id, position)
+		return
 	var candidate: Variant = _scale_drag.proposal(pointer, screen)
 	if candidate is Vector3:
 		_renderer.set_live_scale(_scale_drag.id, candidate)
 
 func _cancel_move() -> void:
+	if _body_id != 0:
+		_renderer.set_live_position(_body_id, _body_local)
+		_body_id = 0
+		_moved = true
 	if _scale_drag.id != 0:
 		_renderer.set_live_scale(_scale_drag.id, _scale_drag.original)
 		_scale_drag.cancel()
@@ -247,7 +329,11 @@ func _handle_drag(event: InputEventScreenDrag) -> bool:
 	_touches[event.index] = event.position
 	if _drag_active():
 		if _first_point.distance_to(event.position) >= DRAG_THRESHOLD:
-			_update_scale(event.index, event.position)
+			_update_transform(event.index, event.position)
+		return true
+	if _navigation_locked:
+		if _first_point.distance_to(event.position) >= DRAG_THRESHOLD:
+			_moved = true
 		return true
 	if _touches.size() == 1:
 		if _moved:
@@ -274,7 +360,8 @@ func _handle_mouse_button(event: InputEventMouseButton) -> bool:
 		if _drag_active():
 			return true
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP or event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			_navigation.zoom(1.1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.1)
+			if not _navigation_locked:
+				_navigation.zoom(1.1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.1)
 			return true
 		if event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_RIGHT]:
 			_mouse_button = event.button_index
@@ -298,7 +385,7 @@ func _handle_mouse_motion(event: InputEventMouseMotion) -> bool:
 		return false
 	if _drag_active():
 		if _first_point.distance_to(event.position) >= DRAG_THRESHOLD:
-			_update_scale(MOUSE_POINTER, event.position)
+			_update_transform(MOUSE_POINTER, event.position)
 		return true
 	var delta := event.relative
 	if not _moved:
@@ -306,6 +393,8 @@ func _handle_mouse_motion(event: InputEventMouseMotion) -> bool:
 			return true
 		_moved = true
 		delta = event.position - _first_point
+	if _navigation_locked:
+		return true
 	if _mouse_button == MOUSE_BUTTON_MIDDLE or event.shift_pressed:
 		_navigation.pan(delta, get_viewport().get_visible_rect().size.y)
 	else:

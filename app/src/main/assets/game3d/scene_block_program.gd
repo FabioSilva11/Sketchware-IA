@@ -20,7 +20,9 @@ const EXPR_TYPES := {
 	"get_velocity_x": "number", "get_velocity_y": "number", "get_velocity_z": "number",
 	"is_grounded": "bool", "joystick_x": "number", "joystick_y": "number", "button_pressed": "bool",
 	"get_var": "number", "add": "number", "subtract": "number", "multiply": "number", "divide": "number",
+	"absolute": "number", "minimum": "number", "maximum": "number", "remainder": "number",
 	"boolean": "bool", "less_than": "bool", "greater_than": "bool", "equal": "bool",
+	"less_or_equal": "bool", "greater_or_equal": "bool", "not_equal": "bool",
 	"and": "bool", "or": "bool", "not": "bool",
 }
 
@@ -32,12 +34,17 @@ var _read_input: Callable
 var _variables: Dictionary = {}
 var _control_target := 0
 var _control_links: Dictionary = {}
+var _hud_targets: Dictionary = {}
+var _last_hud_text_updates: Dictionary = {}
+var _last_hud_bar_updates: Dictionary = {}
+var _last_animation_action: Array = []
+var _animation_clips: PackedStringArray = []
 
 ## Program contains arrays at start/update/button_press (omitted events are no-ops).
 ## Each command/reporter has op + ordered args. Control commands also have a
 ## body array; if alone may have an else array. Raw literals occur only in
-## number/boolean, object-ID fields, and variable-name fields.
-func configure(program: Dictionary, resolve: Callable, control_target: int = 0, read_input: Callable = Callable()) -> bool:
+## number/boolean, object IDs, literal HUD text, and variable-name fields.
+func configure(program: Dictionary, resolve: Callable, control_target: int = 0, read_input: Callable = Callable(), hud_targets: Dictionary = {}, animation_clips: PackedStringArray = []) -> bool:
 	last_error = ""
 	if not resolve.is_valid():
 		return _reject("Resolvedor da cena inválido.")
@@ -55,6 +62,14 @@ func configure(program: Dictionary, resolve: Callable, control_target: int = 0, 
 		if instances.has(instance):
 			return _reject("IDs distintos apontam para o mesmo objeto 3D.")
 		instances[instance] = true
+	for id: int in validation.hud_ids:
+		if hud_targets.get(id) != validation.hud_ids[id]:
+			return _reject("Escolha um item HUD do tipo correto nesta cena.")
+	_hud_targets = hud_targets.duplicate()
+	_animation_clips = animation_clips.duplicate()
+	_last_animation_action.clear()
+	_last_hud_text_updates.clear()
+	_last_hud_bar_updates.clear()
 	_program = _canonical_copy(program)
 	_resolve = resolve
 	_read_input = read_input
@@ -93,7 +108,7 @@ func _canonical_copy(program: Dictionary) -> Dictionary:
 	return result
 
 func _canonicalize_block(block: Dictionary) -> void:
-	if block.op in ["set_xyz", "move_xyz", "get_x", "get_y", "get_z", "bind_joystick", "bind_jump", "set_velocity", "is_grounded"] or block.op in VELOCITY_AXES or block.op in INPUT_REPORTERS:
+	if block.op in ["set_xyz", "move_xyz", "get_x", "get_y", "get_z", "bind_joystick", "bind_jump", "set_velocity", "is_grounded", "set_hud_text", "set_hud_bar", "play_character_animation", "stop_character_animation"] or block.op in VELOCITY_AXES or block.op in INPUT_REPORTERS:
 		block.args[0] = int(block.args[0])
 	elif block.op == "number":
 		block.args[0] = float(block.args[0])
@@ -112,7 +127,7 @@ func _analyze(program: Variant) -> Dictionary:
 		if not event is String or event not in EVENTS:
 			_reject("Evento de blocos desconhecido.")
 			return {}
-	var validation := {"count": 0, "vars": {}, "reads": {}, "ids": {}, "object_ids": {}, "physics_ids": {}}
+	var validation := {"count": 0, "vars": {}, "reads": {}, "ids": {}, "object_ids": {}, "physics_ids": {}, "hud_ids": {}}
 	for event: String in EVENTS:
 		if not _validate_body(program.get(event, []), 1, validation):
 			return {}
@@ -128,18 +143,30 @@ func is_control_linked(op: String) -> bool:
 func get_variable(name: String) -> float:
 	return _variables.get(name, 0.0)
 
+func hud_text_updates() -> Dictionary:
+	return _last_hud_text_updates.duplicate()
+
+func hud_bar_updates() -> Dictionary:
+	return _last_hud_bar_updates.duplicate()
+
+func animation_action() -> Array:
+	return _last_animation_action.duplicate()
+
 ## Executes an event transaction. Reads observe earlier staged statements.
 ## Any failure (including deletion or exhausted budget) discards all staged
-## positions, velocities and variables from the event.
+## positions, velocities, HUD edits and variables from the event.
 func run_event(event: String, instruction_budget: int = MAX_INSTRUCTIONS) -> bool:
 	last_error = ""
+	_last_hud_text_updates.clear()
+	_last_hud_bar_updates.clear()
+	_last_animation_action.clear()
 	if not _initialized or not _resolve.is_valid() or event not in EVENTS:
 		return _reject("Evento de blocos ou sessão inválidos.")
 	if instruction_budget < 1 or instruction_budget > MAX_INSTRUCTIONS:
 		return _reject("Limite de instruções inválido.")
 	var tx := {
 		"remaining": instruction_budget, "vars": _variables.duplicate(),
-		"nodes": {}, "ids_by_instance": {}, "positions": {}, "velocities": {}, "inputs": {}, "links": _control_links.duplicate(),
+		"nodes": {}, "ids_by_instance": {}, "positions": {}, "velocities": {}, "hud_text": {}, "hud_bar": {}, "animation": [], "inputs": {}, "links": _control_links.duplicate(),
 	}
 	if not _execute(_program.get(event, []), tx):
 		return false
@@ -152,6 +179,9 @@ func run_event(event: String, instruction_budget: int = MAX_INSTRUCTIONS) -> boo
 	for id: int in tx.velocities:
 		var body: CharacterBody3D = tx.nodes[id]
 		body.velocity = tx.velocities[id]
+	_last_hud_text_updates = tx.hud_text
+	_last_hud_bar_updates = tx.hud_bar
+	_last_animation_action = tx.animation
 	_variables = tx.vars
 	_control_links = tx.links
 	return true
@@ -194,6 +224,20 @@ func _validate_statement(node: Variant, depth: int, state: Dictionary) -> bool:
 				if not _validate_expression(args[i], "number", depth + 1, state):
 					return false
 			return true
+		"play_character_animation", "stop_character_animation":
+			var play: bool = op == "play_character_animation"
+			return (node.size() == 2 and args.size() == (2 if play else 1)
+				and _validate_id(args[0], state, false, true)
+				and (not play or _valid_clip_name(args[1]))) or _reject("Escolha um Personagem e um clipe válido.")
+		"set_hud_text":
+			if node.size() != 2 or args.size() != 2 or not _validate_id(args[0], state, true) or not _valid_hud_text(args[1]):
+				return _reject("Escolha um Texto HUD e use até 80 caracteres em uma linha.")
+			return _declare_hud_target(state, int(args[0]), "hud_text")
+		"set_hud_bar":
+			if node.size() != 2 or args.size() != 2 or not _validate_id(args[0], state, true):
+				return _reject("Escolha uma Barra HUD e informe um valor percentual.")
+			return _declare_hud_target(state, int(args[0]), "hud_bar") \
+				and _validate_expression(args[1], "number", depth + 1, state)
 		"set_var":
 			if node.size() != 2 or args.size() != 2 or not _valid_name(args[0]):
 				return _reject("Nome ou argumentos de variável inválidos.")
@@ -234,13 +278,16 @@ func _validate_expression(node: Variant, expected: String, depth: int, state: Di
 				return _reject("Referência de variável inválida.")
 			state.reads[args[0]] = true
 			return true
+		"absolute":
+			return (args.size() == 1 and _validate_expression(args[0], "number", depth + 1, state)) or _reject("Valor absoluto exige um número.")
 		"not":
 			return (args.size() == 1 and _validate_expression(args[0], "bool", depth + 1, state)) or _reject("Negação exige uma entrada lógica.")
 		"and", "or":
 			if args.size() != 2:
 				return _reject("Operação lógica exige duas entradas.")
 			return _validate_expression(args[0], "bool", depth + 1, state) and _validate_expression(args[1], "bool", depth + 1, state)
-		"add", "subtract", "multiply", "divide", "less_than", "greater_than", "equal":
+		"add", "subtract", "multiply", "divide", "minimum", "maximum", "remainder", \
+		"less_than", "greater_than", "equal", "less_or_equal", "greater_or_equal", "not_equal":
 			if args.size() != 2:
 				return _reject("Operação binária exige duas entradas.")
 			return _validate_expression(args[0], "number", depth + 1, state) and _validate_expression(args[1], "number", depth + 1, state)
@@ -255,6 +302,31 @@ func _validate_id(value: Variant, state: Dictionary, input: bool = false, physic
 		state.object_ids[id] = true
 	if physics:
 		state.physics_ids[id] = true
+	return true
+
+func _declare_hud_target(state: Dictionary, id: int, shape: String) -> bool:
+	if state.hud_ids.get(id, shape) != shape:
+		return _reject("O mesmo item HUD não pode ser de dois tipos.")
+	state.hud_ids[id] = shape
+	return true
+
+func _valid_clip_name(value: Variant) -> bool:
+	if not value is String or value.is_empty() or value.length() > 32:
+		return false
+	for i in range(value.length()):
+		var code: int = value.unicode_at(i)
+		if not ((code >= 65 and code <= 90) or (code >= 97 and code <= 122)
+			or (i > 0 and ((code >= 48 and code <= 57) or code == 95))):
+			return false
+	return true
+
+func _valid_hud_text(value: Variant) -> bool:
+	if not value is String or value.length() > 80:
+		return false
+	for i: int in range(value.length()):
+		var code: int = value.unicode_at(i)
+		if code < 32 or code == 0x2028 or code == 0x2029 or (code >= 0xd800 and code <= 0xdfff):
+			return false
 	return true
 
 func _valid_number(value: Variant) -> bool:
@@ -314,6 +386,26 @@ func _execute(commands: Array, tx: Dictionary) -> bool:
 					if not _valid_vector(vector, MAX_POSITION):
 						return _reject("Posição fora dos limites da cena.")
 					tx.positions[id] = vector
+			"play_character_animation", "stop_character_animation":
+				if int(args[0]) != _control_target or _animation_clips.is_empty() or _character(int(args[0]), tx) == null:
+					return _reject("Este Personagem não tem um GLB animado disponível.")
+				var play: bool = command.op == "play_character_animation"
+				if play and not _animation_clips.has(args[1]):
+					return _reject("O clipe %s não existe neste Personagem." % args[1])
+				tx.animation = ["play", args[1]] if play else ["stop", ""]
+			"set_hud_text":
+				var id := int(args[0])
+				if _hud_targets.get(id) != "hud_text":
+					return _reject("Texto HUD indisponível nesta cena.")
+				tx.hud_text[id] = args[1]
+			"set_hud_bar":
+				var id := int(args[0])
+				if _hud_targets.get(id) != "hud_bar":
+					return _reject("Barra HUD indisponível nesta cena.")
+				var value: Variant = _evaluate(args[1], tx)
+				if value == null:
+					return false
+				tx.hud_bar[id] = clampf(float(value), 0.0, 100.0)
 			"set_var":
 				var value: Variant = _evaluate(args[1], tx)
 				if value == null:
@@ -365,6 +457,14 @@ func _evaluate(node: Dictionary, tx: Dictionary) -> Variant:
 			return velocity[VELOCITY_AXES[node.op]]
 		"joystick_x", "joystick_y", "button_pressed":
 			return _input_value(node.op, int(args[0]), tx)
+		"absolute":
+			var operand: Variant = _evaluate(args[0], tx)
+			if operand == null:
+				return null
+			var absolute := absf(float(operand))
+			if _valid_number(absolute):
+				return absolute
+			_reject("Resultado numérico fora dos limites.")
 		"not":
 			var operand: Variant = _evaluate(args[0], tx)
 			return null if operand == null else not operand
@@ -375,7 +475,8 @@ func _evaluate(node: Dictionary, tx: Dictionary) -> Variant:
 			if (node.op == "and" and not left) or (node.op == "or" and left):
 				return left
 			return _evaluate(args[1], tx)
-		"add", "subtract", "multiply", "divide", "less_than", "greater_than", "equal":
+		"add", "subtract", "multiply", "divide", "minimum", "maximum", "remainder", \
+		"less_than", "greater_than", "equal", "less_or_equal", "greater_or_equal", "not_equal":
 			var left: Variant = _evaluate(args[0], tx)
 			if left == null:
 				return null
@@ -387,9 +488,20 @@ func _evaluate(node: Dictionary, tx: Dictionary) -> Variant:
 				"less_than": return left < right
 				"greater_than": return left > right
 				"equal": return left == right
+				"less_or_equal": return left <= right
+				"greater_or_equal": return left >= right
+				"not_equal": return left != right
 				"add": result = left + right
 				"subtract": result = left - right
 				"multiply": result = left * right
+				"minimum": result = minf(float(left), float(right))
+				"maximum": result = maxf(float(left), float(right))
+				"remainder":
+					if right == 0.0:
+						_reject("Resto da divisão por zero.")
+						return null
+					# Like the native remainder operator, retain the numerator's sign.
+					result = fmod(float(left), float(right))
 				"divide":
 					if right == 0.0:
 						_reject("Divisão por zero.")

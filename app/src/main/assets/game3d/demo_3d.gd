@@ -46,6 +46,7 @@ var _touch_id := -1
 var _mouse_steering := false
 var _authored_camera_anchor: Node3D
 var _authored_joystick_enabled := false
+var _authored_joystick_layout: Dictionary = {}
 var _authored_button_enabled := false
 var _authored_button_pending := false
 var _authored_button_name := "Ação"
@@ -114,6 +115,13 @@ func configure_authored_hud(joystick: bool, button: bool, button_name: String = 
 	if not button:
 		_authored_button_pending = false
 	_update_hud_visibility()
+
+func configure_authored_joystick_layout(box: Dictionary) -> void:
+	if fixture_play:
+		return
+	_authored_joystick_layout = box.duplicate()
+	_release_joystick()
+	_apply_joystick_layout()
 
 func authored_joystick() -> Vector2:
 	return _move_input if not fixture_play and _authored_joystick_enabled else Vector2.ZERO
@@ -246,13 +254,10 @@ func _create_hud() -> void:
 	_hud.add_theme_constant_override("shadow_offset_y", 2)
 	_stick = Control.new()
 	layout.add_child(_stick)
-	_stick.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
-	_stick.offset_left = margin
-	_stick.offset_top = -132
-	_stick.offset_right = 132
-	_stick.offset_bottom = -margin
+	_apply_joystick_layout()
 	_stick.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_stick.draw.connect(_draw_joystick)
+	_stick.resized.connect(_stick.queue_redraw)
 
 	var actions := VBoxContainer.new()
 	layout.add_child(actions)
@@ -274,6 +279,27 @@ func _create_hud() -> void:
 	actions.add_child(_jump_button)
 	_jump_button.button_down.connect(_on_hud_button_down)
 	_update_hud_visibility()
+
+## The demo and pre-layout projects retain their original dock.
+func _apply_joystick_layout() -> void:
+	if not is_instance_valid(_stick):
+		return
+	if fixture_play or _authored_joystick_layout.is_empty():
+		_stick.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+		_stick.offset_left = 16.0
+		_stick.offset_top = -132.0
+		_stick.offset_right = 132.0
+		_stick.offset_bottom = -16.0
+		return
+	var box := _authored_joystick_layout
+	_stick.anchor_left = float(box.x) / 1000.0
+	_stick.anchor_top = float(box.y) / 1000.0
+	_stick.anchor_right = float(box.x + box.width) / 1000.0
+	_stick.anchor_bottom = float(box.y + box.height) / 1000.0
+	_stick.offset_left = 0
+	_stick.offset_top = 0
+	_stick.offset_right = 0
+	_stick.offset_bottom = 0
 
 func _draw_joystick() -> void:
 	var center := _stick.size * 0.5
@@ -298,7 +324,7 @@ func _input(event: InputEvent) -> void:
 			_on_hud_button_down()
 		elif event.pressed and _is_hit(_reset_button, event.position):
 			restart()
-		elif event.pressed and not _mouse_steering and _touch_id == -1 and _is_hit(_stick, event.position):
+		elif event.pressed and not _mouse_steering and _touch_id == -1 and _is_stick_hit(event.position):
 			_touch_id = event.index
 			_move_stick(event.position)
 		elif not event.pressed and event.index == _touch_id:
@@ -309,7 +335,7 @@ func _input(event: InputEvent) -> void:
 		_move_stick(event.position)
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		var hits_button := _is_hit(_jump_button, event.position)
-		var hits_stick := _is_hit(_stick, event.position)
+		var hits_stick := _is_stick_hit(event.position)
 		if event.device == InputEvent.DEVICE_ID_EMULATION:
 			# Touch already handled these widgets. Do not drive a second control
 			# path or let a touch-emulated mouse replay the action into GUI Button.
@@ -338,6 +364,15 @@ func _input(event: InputEvent) -> void:
 func _is_hit(control: Control, point: Vector2) -> bool:
 	return control.is_visible_in_tree() and control.get_global_rect().has_point(point)
 
+func _is_stick_hit(point: Vector2) -> bool:
+	if not _is_hit(_stick, point):
+		return false
+	if fixture_play or _authored_joystick_layout.is_empty():
+		return true
+	# Touches in the extra space of a wide or tall rectangle belong to the game.
+	var radius := minf(_stick.size.x, _stick.size.y) * 0.5
+	return point.distance_squared_to(_stick.get_global_rect().get_center()) <= radius * radius
+
 func _release_joystick() -> void:
 	_touch_id = -1
 	_mouse_steering = false
@@ -346,5 +381,8 @@ func _release_joystick() -> void:
 func _move_stick(screen_position: Vector2) -> void:
 	if not _stick.is_visible_in_tree():
 		return
-	var axis := (screen_position - _stick.get_global_rect().get_center()) / (_stick.size.x * 0.43)
+	var diameter := minf(_stick.size.x, _stick.size.y)
+	if diameter <= 0.0:
+		return
+	var axis := (screen_position - _stick.get_global_rect().get_center()) / (diameter * 0.43)
 	_set_joystick_state(axis if axis.length() >= 0.1 else Vector2.ZERO)

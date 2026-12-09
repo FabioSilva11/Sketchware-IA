@@ -88,6 +88,21 @@ public final class Game3DBlockAstCodec {
         return result;
     }
 
+    /**
+     * Preserve unrelated event representations; the editor has already encoded
+     * and structurally validated the connected graph as a whole.
+     */
+    static JsonObject patchEvent(JsonObject originalProgram, Workspace original, JsonObject encoded, String event) {
+        require(Game3DBlockCatalog.findEvent(event) != null, "Evento 3D desconhecido.");
+        var result = originalProgram.deepCopy();
+        var updated = encoded.get(event);
+        if (!java.util.Objects.equals(encode(original).get(event), updated)) {
+            if (updated == null) result.remove(event);
+            else result.add(event, updated.deepCopy());
+        }
+        return result;
+    }
+
     private static final class Encoder {
         final Map<Integer, NativeBlock> beans;
         final Set<Integer> used = new HashSet<>();
@@ -163,7 +178,7 @@ public final class Game3DBlockAstCodec {
                 case OBJECT_ID -> new JsonPrimitive(nativeId(value));
                 case NUMBER_LITERAL -> new JsonPrimitive(Double.parseDouble(value));
                 case BOOLEAN_LITERAL -> new JsonPrimitive(Boolean.parseBoolean(value));
-                case VARIABLE_NAME -> new JsonPrimitive(value);
+                case VARIABLE_NAME, HUD_TEXT_LITERAL, CLIP_NAME -> new JsonPrimitive(value);
                 case CODE_SOURCE -> {
                     sourceLength += value.length();
                     require(sourceLength <= MAX_AUTHORED_SOURCE, "Código demais nos blocos desta cena.");
@@ -231,6 +246,16 @@ public final class Game3DBlockAstCodec {
                     String code = string(value);
                     require(kind.acceptsNativeLiteral(code), "Código de bloco inválido ou muito longo.");
                     yield code;
+                }
+                case HUD_TEXT_LITERAL -> {
+                    String text = string(value);
+                    require(kind.acceptsNativeLiteral(text), "Use até 80 caracteres em uma linha.");
+                    yield text;
+                }
+                case CLIP_NAME -> {
+                    String clip = string(value);
+                    require(kind.acceptsNativeLiteral(clip), "Escolha o nome de um clipe do GLB.");
+                    yield clip;
                 }
                 case VARIABLE_NAME -> {
                     String name = string(value);

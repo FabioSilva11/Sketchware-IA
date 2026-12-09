@@ -37,7 +37,10 @@ final class Game3DPaletteCatalog {
                     analogous("spawn_point", "Ponto de início", GameObjectBean.TYPE_SPRITE, R.drawable.ic_mtrl_target))),
             new GamePaletteView.PaletteSection("Interface do jogo", List.of(
                     analogous("hud_button", "Botão", GameObjectBean.TYPE_HUD_BUTTON),
-                    analogous("hud_joystick", "Joystick", GameObjectBean.TYPE_HUD_JOYSTICK))),
+                    analogous("hud_joystick", "Joystick", GameObjectBean.TYPE_HUD_JOYSTICK),
+                    analogous("hud_text", "Texto HUD", GameObjectBean.TYPE_HUD_TEXT),
+                    analogous("hud_bar", "Barra HUD", GameObjectBean.TYPE_HUD_BAR),
+                    analogous("hud_image", "Imagem HUD", GameObjectBean.TYPE_HUD_IMAGE))),
             new GamePaletteView.PaletteSection("Câmera", List.of(
                     analogous("camera", "Câmera", GameObjectBean.TYPE_SPRITE, R.drawable.ic_mtrl_camera))),
             new GamePaletteView.PaletteSection("Iluminação", List.of(

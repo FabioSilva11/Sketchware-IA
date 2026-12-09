@@ -6,6 +6,8 @@ const Renderer = preload("editor_scene_renderer.gd")
 const Demo = preload("demo_3d.tscn")
 const BlockProgram = preload("scene_block_program.gd")
 const ModelLoader = preload("glb_static_model_loader.gd")
+const CharacterLoader = preload("glb_character_loader.gd")
+const HudOverlay = preload("scene_hud_overlay.gd")
 const MAX_TRIGGER_TRANSITIONS := 16
 const DIRECTIONS := {
 	"north": Vector3.FORWARD, "east": Vector3.RIGHT,
@@ -25,18 +27,24 @@ var _program_active := false
 var _solid_states := {}
 var _dynamic_boxes := {}
 var _prepared_models: Node3D
+var _character_visual: Node3D
+var _character_loader := CharacterLoader.new()
 var _character_id := 0
 var _joystick_id := 0
 var _button_id := 0
 var _joystick_frame := Vector2.ZERO
 var _button_frame := false
+var _hud_targets: Dictionary = {}
+var _hud_overlay: CanvasLayer
+var _hud_images: Dictionary = {}
 var _trigger_area: Area3D
 var _trigger_anchor: Node3D
 var _trigger_events: Array[String] = []
 
 ## Default to the saved document program. Explicit override remains useful for
 ## authored runtime tests; null means use the document and {} disables blocks.
-func configure(document: Dictionary, typed_program: Variant = null, asset_resolver: Callable = Callable()) -> bool:
+func configure(document: Dictionary, typed_program: Variant = null, asset_resolver: Callable = Callable(),
+		image_source: Callable = Callable(), character_model_source: Callable = Callable()) -> bool:
 	last_error = ""
 	if is_inside_tree():
 		return _reject("O teste já está em execução.")
@@ -47,12 +55,22 @@ func configure(document: Dictionary, typed_program: Variant = null, asset_resolv
 		return _reject("Programa de blocos da cena inválido.")
 	var state := validator.snapshot()
 
+	var images := _stage_images(state.objects, image_source)
+	if not last_error.is_empty():
+		return false
+
+	var character := _stage_character(state.objects, character_model_source)
+	if not last_error.is_empty():
+		return false
+
 	var models := {}
 	for item: Dictionary in state.objects:
 		if item.shape == "model":
 			models[item.asset_id] = item.id
 	var prepared := _stage_models(state.objects, models, asset_resolver) if not models.is_empty() else {}
 	if not models.is_empty() and prepared.is_empty():
+		if not character.is_empty():
+			character.visual.free()
 		return false
 
 	# Activate the staged geometry only after all assets and blocks pass.
@@ -65,6 +83,14 @@ func configure(document: Dictionary, typed_program: Variant = null, asset_resolv
 		_prepared_models = prepared.world
 		renderer = prepared.renderer
 		add_child(_prepared_models)
+	if is_instance_valid(_character_visual):
+		_character_visual.free()
+	_character_visual = null
+	if not character.is_empty():
+		_character_visual = character.visual
+		# Own the staged visual even if the candidate is freed before _ready.
+		add_child(_character_visual)
+	_hud_images = images
 	_state = state
 	_defined_program = state.get("program", {})
 	return true
@@ -72,6 +98,53 @@ func configure(document: Dictionary, typed_program: Variant = null, asset_resolv
 func _reject(message: String) -> bool:
 	last_error = message
 	return false
+
+func _stage_character(records: Array, source: Callable) -> Dictionary:
+	for item: Dictionary in records:
+		if item.shape != "character" or not item.has("character_visual"):
+			continue
+		var binding: Dictionary = item.character_visual
+		var data: Variant = source.call(binding.asset_id) if source.is_valid() else null
+		if not data is PackedByteArray or data.is_empty():
+			_reject("Personagem #%d: boneco GLB não encontrado no projeto." % item.id)
+			return {}
+		var visual := _character_loader.instantiate(data, binding.asset_id)
+		if visual == null:
+			_reject("Personagem #%d: %s" % [item.id, _character_loader.last_error])
+			return {}
+		if not item.active or not item.visible:
+			visual.free()
+			return {}
+		visual.name = "CharacterVisual"
+		return {"visual": visual}
+	return {}
+
+func _stage_images(records: Array, source: Callable) -> Dictionary:
+	var textures: Dictionary = {}
+	var formats: Dictionary = {}
+	var remaining := 8 * 1024 * 1024
+	for item: Dictionary in records:
+		if item.shape != "hud_image":
+			continue
+		var style: Dictionary = item.hud_image
+		var id: String = style.asset_id
+		var format: String = style.format
+		if formats.has(id):
+			if formats[id] != format:
+				_reject("Objeto #%d: formato da Imagem HUD divergente." % item.id)
+				return {}
+			continue
+		var data: Variant = source.call(id, format) if source.is_valid() else null
+		var decoded: Image
+		if data is PackedByteArray:
+			decoded = HudOverlay.decode_image(data, id, format, remaining)
+		if decoded == null:
+			_reject("Objeto #%d: Imagem HUD inválida, ausente ou acima do limite." % item.id)
+			return {}
+		remaining -= decoded.get_width() * decoded.get_height()
+		textures[id] = ImageTexture.create_from_image(decoded)
+		formats[id] = format
+	return textures
 
 func _stage_models(records: Array, models: Dictionary, source: Callable) -> Dictionary:
 	if not source.is_valid():
@@ -151,14 +224,18 @@ func _ready() -> void:
 	actor.blocks = fixture_commands
 	add_child(actor)
 	var button_name := "Ação"
+	var joystick_layout := {}
 	for record: Dictionary in _state.objects:
 		if record.shape == "hud_joystick":
 			if record.active and record.visible:
 				_joystick_id = record.id
+				joystick_layout = record.get("hud_joystick", {})
 		elif record.shape == "hud_button":
 			if record.active and record.visible:
 				_button_id = record.id
 				button_name = record.name
+		elif record.shape in ["hud_text", "hud_bar"]:
+			_hud_targets[record.id] = record.shape
 		elif record.shape == "camera":
 			if record.active and record.visible:
 				actor.configure_authored_camera(renderer.get_node(record.id))
@@ -171,6 +248,11 @@ func _ready() -> void:
 		else:
 			_create_solid(record)
 	actor.configure_authored_hud(_joystick_id > 0, _button_id > 0, button_name)
+	actor.configure_authored_joystick_layout(joystick_layout)
+	if _state.objects.any(func(record: Dictionary) -> bool: return record.shape in ["hud_text", "hud_bar", "hud_image"] and record.active and record.visible):
+		_hud_overlay = HudOverlay.new()
+		add_child(_hud_overlay)
+		_hud_overlay.populate(_state.objects, _hud_images)
 	actor.restarted.connect(_on_restart)
 	actor.completed.connect(_on_goal)
 	loaded = true
@@ -203,8 +285,20 @@ func _bind_authored_character() -> void:
 		(body.get_node("Mesh") as Node3D).transform = baked
 		(body.get_node("Collision") as CollisionShape3D).shape = actual_shape
 		body.position = _authored_spawn_position(record, anchor.position)
+		if is_instance_valid(_character_visual):
+			# Source GLB transforms are local to a cosmetic anchor with the
+			# authored scale/orientation. The original hull stays unchanged.
+			var carrier := Node3D.new()
+			carrier.name = "CharacterVisual"
+			carrier.transform = Transform3D(anchor.basis, Vector3.ZERO)
+			(body.get_node("Mesh") as MeshInstance3D).hide()
+			remove_child(_character_visual)
+			carrier.add_child(_character_visual)
+			body.add_child(carrier)
 		anchor.hide()
 		return
+	if is_instance_valid(_character_visual):
+		_character_visual.free()
 	actor.remove_child(body)
 	body.free()
 
@@ -279,9 +373,23 @@ func _physics_process(_delta: float) -> void:
 
 func _run_frame_events(transitions: Array[String]) -> bool:
 	for event: String in transitions:
-		if not _program.run_event(event):
+		if not _run_scene_event(event):
 			return false
-	return _program.run_event("update") and (not _button_frame or _program.run_event("button_press"))
+	return _run_scene_event("update") and (not _button_frame or _run_scene_event("button_press"))
+
+func _run_scene_event(event: String) -> bool:
+	if not _program.run_event(event):
+		return false
+	var action := _program.animation_action()
+	if not action.is_empty() and is_instance_valid(_character_visual):
+		if action[0] == "play":
+			_character_loader.select_clip(_character_visual, action[1])
+		else:
+			_character_loader.reset_visual(_character_visual)
+	if is_instance_valid(_hud_overlay):
+		_hud_overlay.apply_texts(_program.hud_text_updates())
+		_hud_overlay.apply_bars(_program.hud_bar_updates())
+	return true
 
 func _create_authored_trigger(record: Dictionary) -> void:
 	var anchor: Node3D = renderer.get_node(record.id)
@@ -411,6 +519,10 @@ func _sync_solid_positions() -> void:
 			body.position = moved
 
 func _on_restart() -> void:
+	if is_instance_valid(_character_visual):
+		_character_loader.reset_visual(_character_visual)
+	if is_instance_valid(_hud_overlay):
+		_hud_overlay.reset_widgets()
 	_joystick_frame = Vector2.ZERO
 	_button_frame = false
 	_trigger_events.clear()
@@ -429,9 +541,9 @@ func _on_restart() -> void:
 		body.angular_velocity = Vector3.ZERO
 		body.sleeping = false
 		body.reset_physics_interpolation()
-	_program_active = not _defined_program.is_empty() and _program.configure(_defined_program, _runtime_object, _character_id, _read_authored_input)
+	_program_active = not _defined_program.is_empty() and _program.configure(_defined_program, _runtime_object, _character_id, _read_authored_input, _hud_targets, _character_loader.clip_names(_character_visual))
 	_execute("start")
-	if _program_active and not _program.run_event("start"):
+	if _program_active and not _run_scene_event("start"):
 		_program_active = false
 	if not _defined_program.is_empty() and not _program_active:
 		actor.show_program_message("Blocos pausados: " + _program.last_error)

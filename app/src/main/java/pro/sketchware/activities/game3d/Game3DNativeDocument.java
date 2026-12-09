@@ -47,14 +47,18 @@ public final class Game3DNativeDocument {
             Map.entry("spawn_point", "Ponto de início"),
             Map.entry("physics_box", "Corpo físico (caixa)"),
             Map.entry("hud_button", "Botão"),
-            Map.entry("hud_joystick", "Joystick"));
+            Map.entry("hud_joystick", "Joystick"), Map.entry("hud_text", "Texto HUD"), Map.entry("hud_bar", "Barra HUD"),
+            Map.entry("hud_image", "Imagem HUD"));
     private static final Set<String> UPDATABLE = Set.of("parent_id", "shape", "name", "tags", "active",
-            "visible", "locked", "position", "rotation", "scale", "world_text", "emitter");
+            "visible", "locked", "position", "rotation", "scale", "world_text", "emitter", "hud_text", "hud_bar", "hud_joystick", "hud_image");
     private static final Set<String> LEGACY_SHAPES = Set.of("sphere", "cylinder", "platform");
 
+    // Each held authoring map is immutable within this class; ordinary scene edits share it.
+    private record HistoryEntry(JsonObject graph, JsonObject floating) {}
     private JsonObject state = empty();
-    private final ArrayDeque<JsonObject> past = new ArrayDeque<>();
-    private final ArrayDeque<JsonObject> future = new ArrayDeque<>();
+    private JsonObject floating = new JsonObject();
+    private final ArrayDeque<HistoryEntry> past = new ArrayDeque<>();
+    private final ArrayDeque<HistoryEntry> future = new ArrayDeque<>();
 
     public Game3DNativeDocument() {
         state.getAsJsonArray("objects").add(record(1, "cube", axes(0, 0, 0)));
@@ -78,6 +82,58 @@ public final class Game3DNativeDocument {
         return commit(next);
     }
 
+    JsonObject floatingSnapshot() { return floating.deepCopy(); }
+
+    boolean matchesFloating(JsonObject other) {
+        return other == null ? floating.isEmpty() : floating.equals(other);
+    }
+
+    JsonArray floatingForEvent(String event) {
+        var islands = floating.getAsJsonArray(event);
+        return islands == null ? new JsonArray() : islands.deepCopy();
+    }
+
+    boolean setProgramAndFloating(JsonObject program, String event, JsonArray islands) {
+        if (Game3DBlockCatalog.findEvent(event) == null || islands == null) return false;
+        try {
+            Game3DFloatingBlocksCodec.validate(islands);
+        } catch (RuntimeException invalid) {
+            return false;
+        }
+        var next = snapshot();
+        if (program == null || program.isEmpty()) next.remove("program");
+        else next.add("program", program);
+        if (getProgram().equals(program)) {
+            // A draft-only edit shouldn't normalize a legacy explicit empty program.
+            next = state;
+        }
+        var nextFloating = floating;
+        var current = floating.getAsJsonArray(event);
+        if (!(current == null ? islands.isEmpty() : current.equals(islands))) {
+            nextFloating = new JsonObject();
+            for (var entry : floating.entrySet()) {
+                if (!entry.getKey().equals(event)) nextFloating.add(entry.getKey(), entry.getValue());
+            }
+            if (!islands.isEmpty()) nextFloating.add(event, islands.deepCopy());
+        }
+        return commit(next, nextFloating);
+    }
+
+    static boolean validFloatingScene(JsonObject floating) {
+        if (floating == null) return false;
+        try {
+            for (var event : floating.entrySet()) {
+                if (Game3DBlockCatalog.findEvent(event.getKey()) == null) return false;
+                var islands = event.getValue().getAsJsonArray();
+                if (islands.isEmpty()) return false;
+                Game3DFloatingBlocksCodec.validate(islands);
+            }
+            return true;
+        } catch (RuntimeException invalid) {
+            return false;
+        }
+    }
+
     public List<JsonObject> objects() {
         var result = new ArrayList<JsonObject>();
         for (JsonElement object : state.getAsJsonArray("objects")) result.add(object.getAsJsonObject().deepCopy());
@@ -90,8 +146,12 @@ public final class Game3DNativeDocument {
     }
 
     public boolean load(JsonObject snapshot) {
-        if (!valid(snapshot)) return false;
-        replace(snapshot.deepCopy());
+        return load(snapshot, new JsonObject());
+    }
+
+    boolean load(JsonObject snapshot, JsonObject floating) {
+        if (!valid(snapshot) || !validFloatingScene(floating)) return false;
+        replace(snapshot.deepCopy(), floating.deepCopy());
         return true;
     }
 
@@ -153,6 +213,10 @@ public final class Game3DNativeDocument {
         if ("camera".equals(shape)) return hasShape(shape) ? 0 : insertObject(shape, LABELS.get(shape), null, x, y + 3.0, z);
         if ("point_light".equals(shape)) return countShape(shape) >= POINT_LIGHT_LIMIT ? 0
                 : insertObject(shape, LABELS.get(shape), null, x, y + 1.8, z);
+        if ("hud_image".equals(shape)) return 0;
+        if (isPositionedHud(shape)) return insertPositionedHud(shape,
+                "hud_joystick".equals(shape) ? 40 : 80,
+                "hud_joystick".equals(shape) ? 720 : 80);
         if (isHudShape(shape)) {
             if (hasShape(shape)) return 0;
             return insertObject(shape, LABELS.get(shape), null, 0, 0, 0);
@@ -172,7 +236,66 @@ public final class Game3DNativeDocument {
         return insertModel(assetId, name, 0, 0, 0);
     }
 
+    int insertPositionedHud(String shape, int screenX, int screenY) {
+        boolean joystick = "hud_joystick".equals(shape);
+        if ("hud_image".equals(shape) || !isPositionedHud(shape) || countShape(shape) >= (joystick ? 1 : HUD_LAYOUT_LIMIT)) return 0;
+        var layout = hudBox(shape, screenX, screenY);
+        return insertObject(shape, LABELS.get(shape), null, 0, 0, 0, layout);
+    }
+
+    int insertHudImage(Game3DHudImageAssets.Asset asset, int screenX, int screenY) {
+        String shape = "hud_image";
+        if (asset == null || asset.format() == null || !Game3DHudImageAssets.isAssetId(asset.id())
+                || countShape(shape) >= HUD_LAYOUT_LIMIT) return 0;
+        var layout = hudBox(shape, screenX, screenY);
+        layout.addProperty("asset_id", asset.id());
+        layout.addProperty("format", asset.format().extension);
+        return insertObject(shape, LABELS.get(shape), null, 0, 0, 0, layout);
+    }
+
+    int insertHudText(int screenX, int screenY) {
+        return insertPositionedHud("hud_text", screenX, screenY);
+    }
+
+    private static JsonObject hudBox(String shape, int x, int y) {
+        var layout = new JsonObject();
+        if (!"hud_joystick".equals(shape) && !"hud_image".equals(shape)) {
+            boolean bar = "hud_bar".equals(shape);
+            if (bar) layout.addProperty("value", 100);
+            else layout.addProperty("text", "Texto");
+            layout.addProperty("color", bar ? "#22C55E" : "#FFFFFF");
+        }
+        layout.addProperty("x", x);
+        layout.addProperty("y", y);
+        layout.addProperty("width", defaultHudWidth(shape));
+        layout.addProperty("height", defaultHudHeight(shape));
+        return layout;
+    }
+
+    static JsonObject hudLayoutForEditor(JsonObject node) {
+        String shape = node.get("shape").getAsString();
+        // A legacy Joystick still uses its original runtime dock until the user drags it.
+        return node.has(shape) ? node.getAsJsonObject(shape) : hudBox(shape, 40, 720);
+    }
+
+    static boolean isPositionedHud(String shape) {
+        return "hud_text".equals(shape) || "hud_bar".equals(shape) || "hud_joystick".equals(shape) || "hud_image".equals(shape);
+    }
+
+    static int defaultHudWidth(String shape) {
+        return "hud_image".equals(shape) ? 300 : "hud_joystick".equals(shape) ? 260 : "hud_bar".equals(shape) ? 360 : HUD_TEXT_WIDTH;
+    }
+
+    static int defaultHudHeight(String shape) {
+        return "hud_image".equals(shape) ? 220 : "hud_joystick".equals(shape) ? 240 : "hud_bar".equals(shape) ? 80 : HUD_TEXT_HEIGHT;
+    }
+
     private int insertObject(String shape, String name, String assetId, double x, double y, double z) {
+        return insertObject(shape, name, assetId, x, y, z, null);
+    }
+
+    private int insertObject(String shape, String name, String assetId, double x, double y, double z,
+                             JsonObject hudLayout) {
         JsonObject next = snapshot();
         long id = next.get("next_id").getAsLong();
         if (id > Integer.MAX_VALUE) return 0;
@@ -185,6 +308,7 @@ public final class Game3DNativeDocument {
         if (isPointLight(inserted)) inserted.add("point_light", pointLight("#FFFFFF", 1.4, 6.0));
         if (isPhysicsBox(inserted)) inserted.add("rigid_body", rigidBody(1.0, true));
         if (isWorldText(inserted)) inserted.addProperty("world_text", "Texto");
+        if (hudLayout != null) inserted.add(shape, hudLayout);
         if (isEmitter(inserted)) {
             var emitter = new JsonObject();
             emitter.addProperty("amount", 24);
@@ -243,7 +367,7 @@ public final class Game3DNativeDocument {
     }
 
     static boolean isHudShape(String shape) {
-        return "hud_button".equals(shape) || "hud_joystick".equals(shape);
+        return "hud_button".equals(shape) || "hud_joystick".equals(shape) || isPositionedHud(shape);
     }
 
     static boolean isHudObject(JsonObject object) {
@@ -258,6 +382,9 @@ public final class Game3DNativeDocument {
     static final int BOX_COLLIDER_LIMIT = 24;
     static final int PHYSICS_BOX_LIMIT = 8;
     static final int PARTICLE_EMITTER_LIMIT = 8;
+    static final int HUD_LAYOUT_LIMIT = 16;
+    static final int HUD_TEXT_WIDTH = 340;
+    static final int HUD_TEXT_HEIGHT = 100;
 
     static boolean isEmitter(JsonObject object) {
         return object != null && "particles_3d".equals(object.get("shape").getAsString());
@@ -373,6 +500,26 @@ public final class Game3DNativeDocument {
         return commit(next);
     }
 
+    boolean setCharacterVisual(int id, Game3DCharacterAssets.Asset asset) {
+        if (asset == null || !Game3DModelAssets.isAssetId(asset.id())) return false;
+        JsonObject next = snapshot();
+        JsonObject actor = find(next, id);
+        if (actor == null || locked(actor) || !"character".equals(actor.get("shape").getAsString())) return false;
+        var style = new JsonObject();
+        style.addProperty("asset_id", asset.id());
+        actor.add("character_visual", style);
+        return commit(next);
+    }
+
+    boolean clearCharacterVisual(int id) {
+        JsonObject next = snapshot();
+        JsonObject actor = find(next, id);
+        if (actor == null || locked(actor) || !"character".equals(actor.get("shape").getAsString())
+                || !actor.has("character_visual")) return false;
+        actor.remove("character_visual");
+        return commit(next);
+    }
+
     public boolean updateObject(int id, JsonObject patch) {
         if (patch == null || !UPDATABLE.containsAll(patch.keySet())) return false;
         JsonObject next = snapshot();
@@ -380,9 +527,14 @@ public final class Game3DNativeDocument {
         if (object == null || (locked(object) && !patch.keySet().equals(Set.of("locked")))) return false;
         // Overlay widgets are scene-level objects; edits are limited to the visible
         // editor properties instead of silently storing ineffective transforms.
-        if (isHudObject(object) && !Set.of("name", "active", "visible", "locked").containsAll(patch.keySet())) {
-            return false;
-        }
+        String shape = object.get("shape").getAsString();
+        if (isHudObject(object) && !(isPositionedHud(shape)
+                ? Set.of("name", "tags", "active", "visible", "locked", shape)
+                : Set.of("name", "active", "visible", "locked")).containsAll(patch.keySet())) return false;
+        if ((!"hud_text".equals(shape) && patch.has("hud_text"))
+                || (!"hud_bar".equals(shape) && patch.has("hud_bar"))
+                || (!"hud_joystick".equals(shape) && patch.has("hud_joystick"))
+                || (!"hud_image".equals(shape) && patch.has("hud_image"))) return false;
         if (!isHudObject(object) && patch.has("shape") && patch.get("shape").isJsonPrimitive()
                 && isHudShape(patch.get("shape").getAsString())) return false;
         if (patch.has("shape") && (isCamera(object) || isPointLight(object) || isBoxCollider(object) || isTrigger(object) || isSpawnPoint(object) || isPhysicsBox(object) || isWorldText(object) || isEmitter(object)
@@ -497,26 +649,42 @@ public final class Game3DNativeDocument {
         }
     }
 
-    private boolean restore(ArrayDeque<JsonObject> from, ArrayDeque<JsonObject> to) {
+    private boolean restore(ArrayDeque<HistoryEntry> from, ArrayDeque<HistoryEntry> to) {
         if (from.isEmpty()) return false;
         long next = state.get("next_id").getAsLong();
-        push(to, state);
-        state = from.removeLast();
-        state.addProperty("next_id", Math.max(next, state.get("next_id").getAsLong()));
+        push(to, new HistoryEntry(state, floating));
+        var entry = from.removeLast();
+        state = entry.graph();
+        floating = entry.floating();
+        if (next > state.get("next_id").getAsLong()) {
+            state = state.deepCopy();
+            state.addProperty("next_id", next);
+        }
         return true;
     }
 
     private void replace(JsonObject next) {
+        replace(next, new JsonObject());
+    }
+
+    private void replace(JsonObject next, JsonObject nextFloating) {
         state = next;
+        floating = nextFloating;
         past.clear();
         future.clear();
     }
 
     private boolean commit(JsonObject next) {
-        if (!valid(next)) return false;
-        if (next.equals(state)) return true;
-        push(past, state);
-        state = next.deepCopy();
+        return commit(next, floating);
+    }
+
+    private boolean commit(JsonObject next, JsonObject nextFloating) {
+        boolean graphChanged = next != state && !next.equals(state);
+        if (graphChanged && !valid(next)) return false;
+        if (!graphChanged && nextFloating.equals(floating)) return true;
+        push(past, new HistoryEntry(state, floating));
+        if (graphChanged) state = next.deepCopy();
+        floating = nextFloating;
         future.clear();
         return true;
     }
@@ -530,7 +698,7 @@ public final class Game3DNativeDocument {
         }
     }
 
-    private static void push(ArrayDeque<JsonObject> history, JsonObject value) {
+    private static void push(ArrayDeque<HistoryEntry> history, HistoryEntry value) {
         history.addLast(value);
         if (history.size() > HISTORY_LIMIT) history.removeFirst();
     }

@@ -5,6 +5,7 @@ extends RefCounted
 const AXES := [Vector3.RIGHT, Vector3.UP, Vector3.BACK]
 const HANDLE_LENGTH := 1.1
 const ModelLoader = preload("glb_static_model_loader.gd")
+const CharacterLoader = preload("glb_character_loader.gd")
 const Graph = preload("scene_graph.gd")
 const MAX_VISIBLE_MODELS := 24
 const MAX_DISTINCT_MODELS := 8
@@ -45,6 +46,8 @@ var _pick_regions: Dictionary = {}
 var _local_bounds: Dictionary = {}
 var _model_errors: Dictionary = {}
 var _asset_resolver: Callable
+var _character_model_source: Callable
+var _character_loader := CharacterLoader.new()
 var _model_loader := ModelLoader.new()
 var _model_prototypes: Dictionary = {}
 var _asset_rejections: Dictionary = {}
@@ -57,6 +60,10 @@ var _model_count := 0
 func set_asset_resolver(resolver: Callable) -> void:
 	_asset_resolver = resolver
 	_model_loader.clear_cache()
+
+## Separate project vault; not interchangeable with the static GLB resolver.
+func set_character_model_source(source: Callable) -> void:
+	_character_model_source = source
 
 ## Must be configured before rebuilding the world. Runtime keeps transform anchors only.
 func set_editor_markers(enabled: bool) -> void:
@@ -289,7 +296,23 @@ func _add_children(parent: Node3D, parent_id: int, children: Dictionary, parent_
 			var half: Vector3 = HALF_EXTENTS[shape]
 			_local_bounds[id] = instance.mesh.get_aabb() if shape in ["ramp", "triangular_prism", "hemisphere"] else AABB(-half, half * 2.0)
 			_pick_regions[id] = [_local_bounds[id]]
+			if _editor_markers and shown and shape == "character" and record.has("character_visual"):
+				if _add_character_visual(node, id, record.character_visual):
+					instance.hide()
 		_add_children(node, id, children, parent_shown and node.visible, locked)
+
+func _add_character_visual(anchor: Node3D, id: int, binding: Dictionary) -> bool:
+	if not _character_model_source.is_valid():
+		return _model_failed(id, "O projeto não forneceu acesso ao boneco GLB.")
+	var data: Variant = _character_model_source.call(binding.asset_id)
+	if not data is PackedByteArray or data.is_empty():
+		return _model_failed(id, "Boneco GLB não encontrado no projeto.")
+	var visual := _character_loader.instantiate(data, binding.asset_id)
+	if visual == null:
+		return _model_failed(id, _character_loader.last_error)
+	visual.name = "CharacterVisual"
+	anchor.add_child(visual)
+	return true
 
 ## A wire frustum facing Godot's camera-forward (-Z), never a Camera3D.
 func _add_camera_marker(id: int, node: Node3D) -> void:

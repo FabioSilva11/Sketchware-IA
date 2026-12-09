@@ -14,6 +14,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
@@ -44,10 +45,18 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 
 import pro.sketchware.R;
 import pro.sketchware.editor.BlockMenuItem;
@@ -57,18 +66,28 @@ import pro.sketchware.editor.BlockView;
 public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     public static final String EXTRA_PROGRAM = "program", EXTRA_OBJECTS = "objects", EXTRA_EVENT = "event";
     public static final String EXTRA_CHARACTER_ID = "character_id";
+    public static final String EXTRA_DRAFT_PROJECT = "draft_project", EXTRA_DRAFT_SCENE = "draft_scene";
+    public static final String EXTRA_DRAFT_BASE = "draft_base", EXTRA_DRAFT_GENERATION = "draft_generation";
     private static final String DRAFT = "3d_workbench_native_block_draft";
+    private static final int MAX_TRANSFER = 180_000, MAX_OBJECT_SUMMARY = 60_000;
+    private static final long CHECKPOINT_DEBOUNCE_MS = 350L, CHECKPOINT_PAUSE_WAIT_MS = 150L;
     private static final int NONE = -1, MAX_EDITABLE = 384;
     private static final Gson GSON = new Gson();
+    private static final ExecutorService CHECKPOINT_IO = Executors.newSingleThreadExecutor();
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable hold = this::startDrag;
+    private final Runnable checkpointDebounce = () -> checkpointAsync(null);
     private final int[] previewPos = new int[2];
     private final Map<Integer, String> objectNames = new LinkedHashMap<>();
     private final Map<Integer, String> objectShapes = new LinkedHashMap<>();
+    private final Map<Integer, String> characterAssets = new LinkedHashMap<>();
+    private static final java.util.concurrent.Executor CLIP_READS = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private boolean readingClips;
     private final Map<String, Integer> otherRoots = new LinkedHashMap<>();
     private final List<Game3DBlockAstCodec.NativeBlock> otherBlocks = new ArrayList<>();
     private Game3DBlockAstCodec.Workspace original;
+    private JsonObject originalProgram;
     private Game3DBlockCatalog.EventDef event;
     private ViewLogicEditor workspaceView;
     private BlockPane pane;
@@ -82,6 +101,18 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     private float downX, downY, lastX, lastY;
     private int slop;
     private BlockView source;
+
+    private Game3DBlockDraftStore draftStore;
+    private Game3DBlockDraftStore.Scope draftScope;
+    private String draftBase;
+    private volatile String draftGeneration;
+    private volatile boolean checkpointWritable;
+    private JsonObject lastCheckpointPayload; // initialized before first use; subsequent access is CHECKPOINT_IO only
+    private long checkpointRevision;
+    private volatile long checkedRevision;
+    private long queuedRevision = -1;
+    private Future<?> queuedCheckpoint;
+    private boolean closingWorkspace, checkpointWarningShown;
 
     @Override public void onCreate(@Nullable Bundle state) {
         setTheme(R.style.Theme_SketchwarePro_SmallToolbar);
@@ -97,14 +128,31 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         Game3DBlockAstCodec.Workspace draft;
         try {
             String json = getIntent().getStringExtra(EXTRA_PROGRAM);
-            original = Game3DBlockAstCodec.decode(json == null ? new JsonObject() : JsonParser.parseString(json).getAsJsonObject());
-            draft = state != null && state.containsKey(DRAFT)
-                    ? GSON.fromJson(state.getString(DRAFT), Game3DBlockAstCodec.Workspace.class) : original;
-            readObjectNames(getIntent().getStringExtra(EXTRA_OBJECTS));
+            String rawObjects = getIntent().getStringExtra(EXTRA_OBJECTS);
+            if (json != null && json.length() > MAX_TRANSFER
+                    || rawObjects != null && rawObjects.length() > MAX_OBJECT_SUMMARY) {
+                throw new IllegalArgumentException("Área de blocos grande demais.");
+            }
+            originalProgram = json == null ? new JsonObject() : JsonParser.parseString(json).getAsJsonObject();
+            original = Game3DBlockAstCodec.decode(originalProgram);
+            readObjectNames(rawObjects);
         } catch (RuntimeException invalid) {
             toast("Não foi possível abrir os blocos desta cena.");
             finish();
             return;
+        }
+        draft = original;
+        var recovered = loadCheckpoint();
+        if (recovered != null) {
+            draft = recovered;
+        } else if (state != null && state.containsKey(DRAFT) && !checkpointWarningShown) {
+            // Durable state wins over a potentially older Activity bundle.
+            try {
+                draft = GSON.fromJson(state.getString(DRAFT), Game3DBlockAstCodec.Workspace.class);
+                if (checkpointWritable && state.getBoolean("draft_pending")) checkpointRevision++;
+            } catch (RuntimeException invalidState) {
+                draft = original;
+                    }
         }
         setContentView(R.layout.logic_editor);
         View rootLayout = findViewById(R.id.layout);
@@ -148,6 +196,106 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         findViewById(R.id.search_header).setOnClickListener(v -> categories.showSearchDialog());
         configurePalette(getResources().getConfiguration().orientation);
         setPaletteOpen(draft.eventRoots().getOrDefault(event.id(), NONE) == NONE, false);
+        if (checkpointRevision > 0) ui.postDelayed(checkpointDebounce, CHECKPOINT_DEBOUNCE_MS);
+    }
+
+    @Nullable private Game3DBlockAstCodec.Workspace loadCheckpoint() {
+        Intent intent = getIntent();
+        if (!intent.hasExtra(EXTRA_DRAFT_PROJECT) && !intent.hasExtra(EXTRA_DRAFT_SCENE)
+                && !intent.hasExtra(EXTRA_DRAFT_BASE)) return null; // older caller
+        try {
+            draftScope = new Game3DBlockDraftStore.Scope(intent.getStringExtra(EXTRA_DRAFT_PROJECT),
+                    intent.getIntExtra(EXTRA_DRAFT_SCENE, 0), event.id());
+            draftBase = intent.getStringExtra(EXTRA_DRAFT_BASE);
+            draftStore = new Game3DBlockDraftStore(getFilesDir().toPath());
+            var saved = draftStore.load(draftScope, draftBase);
+            if (saved.isEmpty()) {
+                checkpointWritable = true;
+                return null;
+            }
+            JsonObject payload = saved.get().workspace();
+            var restored = Game3DBlockDraftWorkspace.restore(payload, original, event.id());
+            draftGeneration = saved.get().generation();
+            lastCheckpointPayload = payload;
+            checkpointWritable = true;
+            toast("Rascunho de blocos recuperado.");
+            return restored;
+        } catch (Game3DBlockDraftStore.ConflictException differentBase) {
+            checkpointWarning("Rascunho de outra versão preservado. Use ✓ para aplicar os blocos desta versão.");
+        } catch (Game3DBlockDraftStore.CorruptException | RuntimeException invalid) {
+            checkpointWarning("Não foi possível recuperar o rascunho de blocos. O arquivo foi preservado.");
+        } catch (IOException unavailable) {
+            checkpointWarning("Não consegui abrir o armazenamento do rascunho. O projeto salvo continua intacto.");
+        }
+        return null;
+    }
+
+    private void markCheckpointDirty() {
+        if (!checkpointWritable || closingWorkspace) return;
+        checkpointRevision++;
+        ui.removeCallbacks(checkpointDebounce);
+        ui.postDelayed(checkpointDebounce, CHECKPOINT_DEBOUNCE_MS);
+    }
+
+    /** The view snapshot is captured on main. The immutable payload is written on ordered I/O. */
+    @Nullable private Future<?> checkpointAsync(@Nullable Consumer<String> completion) {
+        boolean terminal = completion != null;
+        if (pane == null || !checkpointWritable) {
+            if (terminal) completion.accept(null);
+            return null;
+        }
+        long revision = checkpointRevision;
+        if (revision <= checkedRevision) {
+            if (terminal) completion.accept(draftGeneration);
+            return null;
+        }
+        if (!terminal && queuedRevision == revision && queuedCheckpoint != null && !queuedCheckpoint.isDone()) {
+            return queuedCheckpoint;
+        }
+        final JsonObject payload;
+        try {
+            payload = Game3DBlockDraftWorkspace.encode(snapshot(), event.id());
+        } catch (RuntimeException unavailable) {
+            checkpointWarning("Não consegui guardar este rascunho automaticamente. O projeto salvo continua intacto.");
+            if (terminal) completion.accept(null);
+            return null;
+        }
+        queuedRevision = revision;
+        queuedCheckpoint = CHECKPOINT_IO.submit(() -> {
+            String savedGeneration = null;
+            try {
+                if (checkpointWritable) {
+                    if (!payload.equals(lastCheckpointPayload)) {
+                        var saved = draftStore.save(draftScope, draftBase, draftGeneration, payload);
+                        draftGeneration = saved.generation();
+                        lastCheckpointPayload = payload;
+                    }
+                    savedGeneration = draftGeneration;
+                    checkedRevision = revision;
+                }
+            } catch (Game3DBlockDraftStore.ConflictException | Game3DBlockDraftStore.CorruptException conflict) {
+                checkpointWritable = false;
+                postCheckpointWarning("Não sobrescrevi o rascunho anterior. O projeto salvo continua intacto.");
+            } catch (RuntimeException | IOException error) {
+                postCheckpointWarning("Não consegui guardar este rascunho automaticamente. O projeto salvo continua intacto.");
+            }
+            if (terminal) {
+                String generation = savedGeneration;
+                ui.post(() -> { if (!isDestroyed()) completion.accept(generation); });
+            }
+        });
+        return queuedCheckpoint;
+    }
+
+    private void checkpointWarning(String message) {
+        if (!checkpointWarningShown) {
+            checkpointWarningShown = true;
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void postCheckpointWarning(String message) {
+        ui.post(() -> { if (!isDestroyed()) checkpointWarning(message); });
     }
 
     private void readObjectNames(String json) {
@@ -165,6 +313,11 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
                     if (shape != null && shape.isJsonPrimitive() && shape.getAsJsonPrimitive().isString()) {
                         objectShapes.put(id, shape.getAsString());
                     } else objectShapes.remove(id);
+                    JsonElement asset = object.get("character_asset");
+                    if ("character".equals(objectShapes.get(id)) && asset != null && asset.isJsonPrimitive()
+                            && asset.getAsJsonPrimitive().isString() && Game3DModelAssets.isAssetId(asset.getAsString())) {
+                        characterAssets.put(id, asset.getAsString());
+                    } else characterAssets.remove(id);
                 }
             }
         } else if (data.isJsonObject()) {
@@ -354,7 +507,7 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
 
     @SuppressLint("ClickableViewAccessibility")
     private boolean touchBlock(View view, MotionEvent motion) {
-        if (!(view instanceof BlockView selected)) return false;
+        if (closingWorkspace || !(view instanceof BlockView selected)) return false;
         lastX = motion.getRawX();
         lastY = motion.getRawY();
         switch (motion.getActionMasked()) {
@@ -403,7 +556,7 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
             dragMenu.setVisibility(View.VISIBLE);
         }
         pane.a(source);
-        // A snap candidate must belong to the active event and more specifically accept this reporter.
+        // A typed candidate can be in the event chain or in another free island.
         var owned = source.getBlockType() == 0 ? source.getAllChildren() : List.<BlockView>of();
         pane.e.removeIf(entry -> !allowsSnap(source, (View) entry[1], owned));
         updateDrag();
@@ -412,7 +565,7 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     private boolean allowsSnap(BlockView moving, View candidate, List<BlockView> owned) {
         BlockView host = candidate instanceof BlockMenuItem slot ? slot.E
                 : candidate instanceof BlockView block ? block : null;
-        if (host == null || owned.contains(host) || host.p() != pane.getRoot()) return false;
+        if (host == null || host.getParent() != pane || owned.contains(host) || host == moving) return false;
         if (!moving.fa) return candidate instanceof BlockView target && !target.fa;
         if (!(candidate instanceof BlockMenuItem slot)) return false; // Do not silently detach a previous reporter.
         var sourceDef = definition(moving);
@@ -427,14 +580,15 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         dummy.a(source, lastX, lastY, downX, downY, 0f, 0f);
         dummy.a(previewPos);
         boolean overDelete = source.getBlockType() == 0 && dragMenu.isInsideDeleteArea(lastX, lastY);
+        boolean overCanvas = workspaceView.hitTest(lastX, lastY);
         dragMenu.setDeleteActive(overDelete);
-        if (overDelete || !workspaceView.hitTest(lastX, lastY)) {
+        if (overDelete || !overCanvas) {
             pane.f = null;
             pane.d();
         } else {
             pane.c(source, previewPos[0], previewPos[1]);
         }
-        dummy.setAllow(overDelete || pane.getNearestTarget() != null);
+        dummy.setAllow(overDelete || overCanvas);
     }
 
     private void finishDrag() {
@@ -445,20 +599,24 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
             pane.b(moving);
             clearDrag(false);
             relayout();
+            markCheckpointDirty();
             return;
         }
-        if (pane.getNearestTarget() != null) {
+        if (workspaceView.hitTest(lastX, lastY)) {
             if (wasPalette) {
                 BlockView inserted = pane.a(moving, previewPos[0], previewPos[1], false);
                 bindWorkspace(inserted);
                 applyDefaults(inserted, definition(inserted));
+                clampLooseRoot(inserted);
             } else {
                 pane.a(moving, View.VISIBLE);
                 pane.c(moving);
                 pane.a(moving, previewPos[0], previewPos[1], true);
+                clampLooseRoot(moving);
             }
             clearDrag(false);
             relayout();
+            markCheckpointDirty();
         } else {
             clearDrag(true);
         }
@@ -501,6 +659,7 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         applyDefaults(appended, def);
         pane.getRoot().h().b(appended);
         relayout();
+        markCheckpointDirty();
         setPaletteOpen(false, true);
     }
 
@@ -521,6 +680,10 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     }
 
     private void editArgument(BlockView block, int index, BlockMenuItem menu, Game3DBlockCatalog.ArgumentKind kind) {
+        if (kind == Game3DBlockCatalog.ArgumentKind.CLIP_NAME) {
+            chooseAnimationClip(block, index, menu);
+            return;
+        }
         if (kind == Game3DBlockCatalog.ArgumentKind.CODE_SOURCE) {
             var targets = objectNames.entrySet().stream()
                     .filter(entry -> acceptsObject("move_xyz", entry.getKey()))
@@ -545,6 +708,8 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
                 toast(switch (shape == null ? "" : shape) {
                     case "hud_joystick" -> "Adicione um Joystick à cena primeiro.";
                     case "hud_button" -> "Adicione um Botão à cena primeiro.";
+                    case "hud_text" -> "Adicione um Texto HUD à cena primeiro.";
+                    case "hud_bar" -> "Adicione uma Barra HUD à cena primeiro.";
                     case "character" -> "Adicione um Personagem à cena primeiro.";
                     default -> "Adicione um objeto à cena primeiro.";
                 });
@@ -576,13 +741,16 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
                             reporter.o();
                             block.a(menu, reporter);
                             relayout();
+                            markCheckpointDirty();
                         }
                     }).show();
             return;
         }
         EditText input = new EditText(this);
         boolean variable = kind == Game3DBlockCatalog.ArgumentKind.VARIABLE_NAME;
-        input.setInputType(variable ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS :
+        boolean hudText = kind == Game3DBlockCatalog.ArgumentKind.HUD_TEXT_LITERAL;
+        if (hudText) input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(160)});
+        input.setInputType(variable || hudText ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS :
                 InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         input.setSingleLine(true);
         input.setText(literal(menu));
@@ -590,16 +758,60 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         LinearLayout holder = new LinearLayout(this);
         holder.setPadding(dp(24), 0, dp(24), 0);
         holder.addView(input, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        AlertDialog dialog = new MaterialAlertDialogBuilder(this).setTitle(variable ? "Nome da variável" : "Valor numérico")
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this).setTitle(hudText ? "Texto HUD" : variable ? "Nome da variável" : "Valor numérico")
                 .setView(holder).setNegativeButton("Cancelar", null).setPositiveButton("Aplicar", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String value = input.getText().toString().trim();
-            if (!variable) value = value.replace(',', '.');
-            if (!kind.acceptsNativeLiteral(value)) { input.setError("Valor inválido."); return; }
+            String value = input.getText().toString();
+            if (!hudText) value = value.trim();
+            if (!variable && !hudText) value = value.replace(',', '.');
+            if (!kind.acceptsNativeLiteral(value)) {
+                input.setError(hudText ? "Use até 80 caracteres em uma linha." : "Valor inválido.");
+                return;
+            }
             changeLiteral(block, index, menu, value);
             dialog.dismiss();
         }));
         dialog.show();
+    }
+
+    private void chooseAnimationClip(BlockView block, int index, BlockMenuItem menu) {
+        if (readingClips || dragging || !(argumentView(block, 0) instanceof BlockMenuItem target)) return;
+        String id = literal(target);
+        if (!Game3DBlockCatalog.ArgumentKind.OBJECT_ID.acceptsNativeLiteral(id)) {
+            toast("Selecione o Personagem no bloco primeiro.");
+            return;
+        }
+        String hash = characterAssets.get(Integer.parseInt(id));
+        String project = getIntent().getStringExtra(EXTRA_DRAFT_PROJECT);
+        if (hash == null || project == null || !project.matches("[0-9]{1,18}")) {
+            toast("Importe um GLB animado na Aparência do Personagem.");
+            return;
+        }
+        java.nio.file.Path directory = java.nio.file.Path.of(pro.sketchware.workspace.WorkspacePathManager.b(project));
+        readingClips = true;
+        CLIP_READS.execute(() -> {
+            String[] choices;
+            try {
+                choices = new Game3DCharacterAssets(directory).load(hash).clips().toArray(String[]::new);
+            } catch (java.io.IOException | RuntimeException invalid) {
+                choices = new String[0];
+            }
+            String[] available = choices;
+            runOnUiThread(() -> {
+                readingClips = false;
+                if (isFinishing() || isDestroyed() || dragging || block.getParent() != pane || !id.equals(literal(target))) return;
+                if (available.length == 0) {
+                    toast("Nenhum clipe disponível para este Personagem.");
+                    return;
+                }
+                new MaterialAlertDialogBuilder(this).setTitle("Clipe do bloco")
+                        .setItems(available, (dialog, item) -> {
+                            if (block.getParent() == pane && id.equals(literal(target))) {
+                                changeLiteral(block, index, menu, available[item]);
+                            }
+                        }).show();
+            });
+        });
     }
 
     private static View argumentView(BlockView block, int index) {
@@ -632,6 +844,8 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         return switch (requiredShape == null ? "" : requiredShape) {
             case "hud_joystick" -> "Selecionar joystick";
             case "hud_button" -> "Selecionar botão";
+            case "hud_text" -> "Selecionar Texto HUD";
+            case "hud_bar" -> "Selecionar Barra HUD";
             case "character" -> "Selecionar personagem";
             default -> getString(R.string.game_3d_block_select_object);
         };
@@ -650,19 +864,39 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         if (def != null && index < def.arity() && def.arguments().get(index) == Game3DBlockCatalog.ArgumentKind.CODE_SOURCE) {
             display = value.isBlank() ? "Editar código" : "Código definido";
         }
+        if (def != null && index < def.arity() && def.arguments().get(index) == Game3DBlockCatalog.ArgumentKind.HUD_TEXT_LITERAL) {
+            int length = value.codePointCount(0, value.length());
+            display = value.isEmpty() ? "Vazio" : length <= 16 ? value
+                    : value.substring(0, value.offsetByCodePoints(0, 16)) + "…";
+        }
+        if (def != null && index < def.arity() && def.arguments().get(index) == Game3DBlockCatalog.ArgumentKind.CLIP_NAME && value.isEmpty()) {
+            display = "Nome do clipe";
+        }
         menu.setArgValue(display);
         // BlockMenuItem normally reads back its displayed label. Serialization below reads this typed value.
         menu.U = value;
     }
 
     private void changeLiteral(BlockView block, int index, BlockMenuItem menu, String value) {
+        if (index == 0 && definition(block) != null && "play_character_animation".equals(definition(block).op()) && !value.equals(literal(menu))
+                && argumentView(block, 1) instanceof BlockMenuItem clip) setLiteral(block, 1, clip, "");
         setLiteral(block, index, menu, value);
         block.o();
         relayout();
+        markCheckpointDirty();
+    }
+
+    private void clampLooseRoot(BlockView block) {
+        if (block.E == null) {
+            block.setX(Math.max(0, Math.min(dp(Game3DFloatingBlocksCodec.MAX_DP), block.getX())));
+            block.setY(Math.max(0, Math.min(dp(Game3DFloatingBlocksCodec.MAX_DP), block.getY())));
+        }
     }
 
     private void relayout() {
-        pane.getRoot().k();
+        for (int i = 0; i < pane.getChildCount(); i++) {
+            if (pane.getChildAt(i) instanceof BlockView block && block.E == null) block.k();
+        }
         pane.b();
         pane.requestLayout();
     }
@@ -673,66 +907,138 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         List<Game3DBlockAstCodec.NativeBlock> all = new ArrayList<>(otherBlocks);
         BlockView first = pane.a(pane.getRoot().ha);
         if (first != null) for (BlockView block : first.getAllChildren()) {
-            BlockBean bean = block.getBean();
-            List<String> values = new ArrayList<>();
-            for (View child : block.V) {
-                if (child instanceof BlockMenuItem menu) values.add(literal(menu));
-                else if (child instanceof BlockView reporter) values.add("@" + reporter.getTag());
-            }
-            all.add(new Game3DBlockAstCodec.NativeBlock(bean.id, bean.opCode, bean.spec, bean.type,
-                    definition(block).color(), values, bean.nextBlock, bean.subStack1, bean.subStack2));
+            all.add(snapshotBlock(block));
         }
         return new Game3DBlockAstCodec.Workspace(roots, all);
     }
 
-    private void saveProgram() {
-        clearDrag(true);
-        try {
-            var workspace = snapshot();
-            for (var block : workspace.blocks()) {
-                var def = Game3DBlockCatalog.find("ifElse".equals(block.opCode()) ? "if" : block.opCode());
-                String requiredShape = Game3DBlockCatalog.requiredObjectShape(def.op());
-                for (int i = 0; i < def.arity(); i++) {
-                    var kind = def.arguments().get(i);
-                    if (kind != Game3DBlockCatalog.ArgumentKind.OBJECT_ID) continue;
-                    String value = block.parameters().get(i);
-                    if (!kind.acceptsNativeLiteral(value) || !acceptsObject(def.op(), Integer.parseInt(value))) {
-                        throw new IllegalArgumentException(objectSelectionLabel(requiredShape) + " nesta cena.");
-                    }
+    private Game3DBlockAstCodec.NativeBlock snapshotBlock(BlockView block) {
+        BlockBean bean = block.getBean();
+        List<String> values = new ArrayList<>();
+        for (View child : block.V) {
+            if (child instanceof BlockMenuItem menu) values.add(literal(menu));
+            else if (child instanceof BlockView reporter) values.add("@" + reporter.getTag());
+        }
+        return new Game3DBlockAstCodec.NativeBlock(bean.id, bean.opCode, bean.spec, bean.type,
+                definition(block).color(), values, bean.nextBlock, bean.subStack1, bean.subStack2);
+    }
+
+    private void finishWithWorkspace(JsonObject program) {
+        String serialized = program.toString();
+        if (serialized.length() > MAX_TRANSFER) {
+            throw new IllegalArgumentException("Área de blocos grande demais.");
+        }
+        closingWorkspace = true;
+        ui.removeCallbacks(checkpointDebounce);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        checkpointAsync(generation -> {
+            var result = new Intent().putExtra(EXTRA_PROGRAM, serialized);
+            if (generation != null) result.putExtra(EXTRA_DRAFT_GENERATION, generation);
+            setResult(RESULT_OK, result);
+            finish();
+        });
+    }
+
+    private JsonObject validatedProgram() {
+        var workspace = snapshot();
+        for (var block : workspace.blocks()) {
+            var def = Game3DBlockCatalog.find("ifElse".equals(block.opCode()) ? "if" : block.opCode());
+            String requiredShape = Game3DBlockCatalog.requiredObjectShape(def.op());
+            for (int i = 0; i < def.arity(); i++) {
+                var kind = def.arguments().get(i);
+                if (kind != Game3DBlockCatalog.ArgumentKind.OBJECT_ID) continue;
+                String value = block.parameters().get(i);
+                if (!kind.acceptsNativeLiteral(value) || !acceptsObject(def.op(), Integer.parseInt(value))) {
+                    throw new IllegalArgumentException(objectSelectionLabel(requiredShape) + " nesta cena.");
                 }
             }
-            JsonObject program = Game3DBlockAstCodec.encode(workspace);
-            String serialized = program.toString();
-            if (serialized.length() > 180_000) throw new IllegalArgumentException("Programa de blocos grande demais.");
-            setResult(RESULT_OK, new Intent().putExtra(EXTRA_PROGRAM, serialized));
-            finish();
+        }
+        var encoded = Game3DBlockAstCodec.encode(workspace);
+        // Validate the whole program (variables are shared), but an event editor
+        // never rewrites unrelated events in the document.
+        return Game3DBlockAstCodec.patchEvent(originalProgram, original, encoded, event.id());
+    }
+
+    private void saveProgram() {
+        if (closingWorkspace) return;
+        clearDrag(true);
+        try {
+            finishWithWorkspace(validatedProgram());
         } catch (RuntimeException invalid) {
-            new MaterialAlertDialogBuilder(this).setTitle("Revise os blocos")
-                    .setMessage(invalid.getMessage() == null ? "Confira os encaixes e os valores." : invalid.getMessage())
-                    .setPositiveButton("Voltar aos blocos", null).show();
+            showInvalidDraft(invalid, false);
         }
     }
 
     private void requestClose() {
+        if (closingWorkspace) return;
         if (dragging) { clearDrag(true); return; }
         if (paletteOpen) { setPaletteOpen(false, true); return; }
         try {
-            if (Game3DBlockAstCodec.encode(snapshot()).equals(Game3DBlockAstCodec.encode(original))) {
+            var program = validatedProgram();
+            if (program.equals(originalProgram)
+                    && draftGeneration == null && checkpointRevision == 0) {
                 finish();
-                return;
+            } else {
+                finishWithWorkspace(program);
             }
-        } catch (RuntimeException incompleteDraft) {
-            // Incomplete native inputs are still edits; allow the user to stay or explicitly discard.
+        } catch (RuntimeException invalid) {
+            showInvalidDraft(invalid, true);
         }
-        new MaterialAlertDialogBuilder(this).setTitle("Descartar alterações?")
-                .setNegativeButton("Continuar editando", null)
-                .setPositiveButton("Descartar", (dialog, which) -> finish()).show();
+    }
+
+    private void showInvalidDraft(RuntimeException error, boolean offerDiscard) {
+        var dialog = new MaterialAlertDialogBuilder(this).setTitle("Revise os blocos")
+                .setMessage(error.getMessage() == null ? "Confira os encaixes e os valores." : error.getMessage())
+                .setPositiveButton("Continuar editando", null);
+        if (offerDiscard) dialog.setNegativeButton("Descartar alterações", (ignored, which) -> discardDraft());
+        dialog.show();
+    }
+
+    private void discardDraft() {
+        if (closingWorkspace) return;
+        closingWorkspace = true;
+        ui.removeCallbacks(checkpointDebounce);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        if (!checkpointWritable) {
+            finish();
+            return;
+        }
+        CHECKPOINT_IO.submit(() -> {
+            try {
+                if (checkpointWritable && draftGeneration != null) {
+                    draftStore.delete(draftScope, draftBase, draftGeneration);
+                }
+            } catch (RuntimeException | IOException conflict) {
+                postCheckpointWarning("Não pude excluir esse rascunho com segurança. O arquivo foi preservado.");
+            }
+            ui.post(() -> { if (!isDestroyed()) finish(); });
+        });
+    }
+
+    @Override public void onPause() {
+        ui.removeCallbacks(checkpointDebounce);
+        if (pane != null && !closingWorkspace && checkpointWritable) {
+            clearDrag(true);
+            Future<?> pending = checkpointAsync(null);
+            if (pending != null) {
+                try {
+                    pending.get(CHECKPOINT_PAUSE_WAIT_MS, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException cancelled) {
+                    Thread.currentThread().interrupt();
+                } catch (TimeoutException | ExecutionException deferred) {
+                    // A slow flush keeps running on the worker without blocking the Android lifecycle.
+                }
+            }
+        }
+        super.onPause();
     }
 
     @Override protected void onSaveInstanceState(@NonNull Bundle state) {
         if (pane != null) {
             clearDrag(true);
             state.putString(DRAFT, GSON.toJson(snapshot()));
+            state.putBoolean("draft_pending", checkpointRevision > checkedRevision);
+
         }
         super.onSaveInstanceState(state);
     }

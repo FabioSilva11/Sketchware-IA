@@ -14,7 +14,7 @@ final class Game3DViewportBridge extends GodotPlugin {
     private static final int MAX_DOCUMENT = 1024 * 1024;
     private static final SignalInfo DOCUMENT = new SignalInfo("document_changed", String.class, Integer.class, String.class, Integer.class);
     private static final SignalInfo COMMAND = new SignalInfo("viewport_command", String.class, String.class);
-    private static final Set<String> COMMANDS = Set.of("arm", "drop", "view", "focus", "grid", "preview", "move", "scale");
+    private static final Set<String> COMMANDS = Set.of("arm", "drop", "view", "focus", "grid", "preview", "move", "scale", "navigation_lock");
 
     interface Listener {
         void viewportReady();
@@ -33,9 +33,31 @@ final class Game3DViewportBridge extends GodotPlugin {
     private volatile Listener listener;
     private volatile boolean ready;
 
+    private final Game3DHudImageAssets images;
+    private final Game3DCharacterAssets characters;
+
     Game3DViewportBridge(Godot godot, Game3DModelAssets models) {
+        this(godot, models, null);
+    }
+
+    Game3DViewportBridge(Godot godot, Game3DModelAssets models, Game3DHudImageAssets images) {
+        this(godot, models, images, null);
+    }
+
+    Game3DViewportBridge(Godot godot, Game3DModelAssets models, Game3DHudImageAssets images,
+                         Game3DCharacterAssets characters) {
         super(godot);
         this.models = models;
+        this.images = images;
+        this.characters = characters;
+    }
+
+    @UsedByGodot public byte[] image_bytes(String id, String format) {
+        return Game3DHudImageAssets.renderBytes(images, id, format);
+    }
+
+    @UsedByGodot public byte[] character_bytes(String id) {
+        return Game3DCharacterAssets.renderBytes(characters, id);
     }
 
     @UsedByGodot public byte[] model_bytes(String id) { return Game3DModelAssets.renderBytes(models, id); }

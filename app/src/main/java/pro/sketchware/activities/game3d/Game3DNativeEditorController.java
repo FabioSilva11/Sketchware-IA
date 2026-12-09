@@ -53,6 +53,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
     private TabLayout tabs;
     private View root, designPage, eventPage, objectPage;
     private View paletteScroll, railScroll, stage;
+    private Game3DNativeHudOverlay hudOverlay;
     private LinearLayout dock, palette, rail, objects, eventRows;
     private MaterialButton play, canvasTools;
     private View sceneSelector;
@@ -64,12 +65,14 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
     private boolean mounted, ready, playing, previewRequest, fullscreen;
     private boolean paletteOpen = true, grid = true;
     private boolean moveMode, resizeMode, moveSnap = true;
+    private boolean cameraLocked;
     private String documentId = UUID.randomUUID().toString();
     private String viewportMoveMode;
     private boolean propertiesOpen, propertiesShown;
     private int selected, tab;
     private String armedShape;
     private Game3DModelAssets.Asset armedModel;
+    private Game3DHudImageAssets.Asset armedHudImage;
     private boolean waitingDrop;
     private long gestureEpoch;
     private boolean initializing;
@@ -99,7 +102,14 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         objectPage = activity.findViewById(R.id.game3d_native_objects_page);
         paletteScroll = activity.findViewById(R.id.game3d_native_palette_scroll);
         railScroll = activity.findViewById(R.id.game3d_native_quick_scroll);
-        stage = activity.findViewById(R.id.godot_fragment_container);
+        stage = activity.findViewById(R.id.game3d_native_stage);
+        hudOverlay = activity.findViewById(R.id.game3d_native_hud_overlay);
+        hudOverlay.setImageStore(activity.hudImages());
+        hudOverlay.setCallbacks(new Game3DNativeHudOverlay.Callbacks() {
+            @Override public void select(int id) { Game3DNativeEditorController.this.select(id); }
+            @Override public void place(int x, int y) { placeHudWidget(armedShape, x, y); }
+            @Override public void move(int id, int x, int y) { moveHudWidget(id, x, y); }
+        });
         palette = activity.findViewById(R.id.game3d_native_palette_items);
         rail = activity.findViewById(R.id.game3d_native_quick_items);
         objects = activity.findViewById(R.id.game3d_native_object_items);
@@ -152,7 +162,10 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
             }
             @Override public void focusObject(int id) {
                 select(id);
-                if (selected == id && ready) bridge.command("focus", "");
+                if (selected == id && ready) {
+                    if (cameraLocked) message("Destrave a câmera de edição para centralizar.");
+                    else bridge.command("focus", "");
+                }
             }
             @Override public boolean canDuplicate(int id) { return editableObject(id) && !isCharacter(document.getObject(id))
                     && !Game3DNativeDocument.isHudObject(document.getObject(id))
@@ -246,6 +259,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
     }
 
     void sceneChanged() {
+        if (hudOverlay != null) hudOverlay.resetGesture();
         if (!mounted) return;
         documentId = UUID.randomUUID().toString();
         selected = 0;
@@ -268,6 +282,8 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         mounted = false;
         if (tabListener != null) tabs.removeOnTabSelectedListener(tabListener);
         stage.setOnDragListener(null);
+        hudOverlay.setCallbacks(null);
+        hudOverlay.setImageStore(null);
         railScroll.animate().cancel();
         bridge.setListener(null);
     }
@@ -305,6 +321,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         viewportMoveMode = null;
         publish();
         bridge.command("grid", Boolean.toString(grid));
+        bridge.command("navigation_lock", Boolean.toString(cameraLocked));
         sync();
     }
 
@@ -353,7 +370,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         if (Game3DNativeMoveEdit.applyScale(document, id, coordinatesJson)) changed();
     }
 
-    private boolean canMoveNow() { return moveMode && canDragNow(); }
+    private boolean canMoveNow() { return (moveMode || cameraLocked) && canDragNow(); }
 
     private boolean canScaleNow() { return canDragNow() && supportsScale(document.getObject(selected)); }
 
@@ -370,13 +387,19 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
 
     private void syncMoveMode() {
         if (!ready) return;
-        String next = !canDragNow() ? "off" : resizeMode && canScaleNow() ? "resize" : moveMode ? (moveSnap ? "snap" : "free") : "off";
+        String next = "off";
+        if (canDragNow()) {
+            if (resizeMode && canScaleNow()) next = cameraLocked && moveSnap ? "resize_snap" : "resize";
+            else if (moveMode) next = moveSnap ? "snap" : "free";
+            else if (cameraLocked && moveSnap) next = "off_snap";
+        }
         if (next.equals(viewportMoveMode)) return;
         viewportMoveMode = next;
         // Invalidate any queued release from before a mode/context change.
         publish();
-        bridge.command("move", next.equals("resize") ? "off" : next);
-        bridge.command("scale", next.equals("resize") ? "free" : "off");
+        boolean resizing = next.startsWith("resize");
+        bridge.command("move", resizing ? next.equals("resize_snap") ? "off_snap" : "off" : next);
+        bridge.command("scale", resizing ? "free" : "off");
     }
 
     @Override public void previewChanged(boolean active) {
@@ -403,6 +426,14 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
     }
 
     private boolean allowSingletonPlacement(String shape) {
+        if ("hud_joystick".equals(shape) && document.hasShape(shape)) {
+            message(activity.getString(R.string.game_3d_hud_already_placed, SHAPES.get(shape)));
+            return false;
+        }
+        if (Game3DNativeDocument.isPositionedHud(shape) && document.countShape(shape) >= Game3DNativeDocument.HUD_LAYOUT_LIMIT) {
+            message("A cena já atingiu o limite para " + SHAPES.get(shape) + ".");
+            return false;
+        }
         if ("particles_3d".equals(shape) && document.countShape(shape) >= Game3DNativeDocument.PARTICLE_EMITTER_LIMIT) {
             message("A cena já tem oito emissores de partículas.");
             return false;
@@ -438,6 +469,18 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
 
     private void arm(String shape) {
         if (!ready || readOnly || playing || previewRequest || waitingDrop || !allowSingletonPlacement(shape)) return;
+        if ("hud_image".equals(shape)) {
+            clearPlacement();
+            activity.pickHudImage(-1, -1);
+            return;
+        }
+        if (Game3DNativeDocument.isPositionedHud(shape)) {
+            clearPlacement();
+            armedShape = shape;
+            sync();
+            message("Toque na tela para colocar: " + SHAPES.get(shape) + ".");
+            return;
+        }
         if (Game3DNativeDocument.isHudShape(shape)) {
             insertHudWidget(shape);
             return;
@@ -453,6 +496,20 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         if (tab != 0) tabs.selectTab(tabs.getTabAt(0));
         beginPlacement("model", model);
         message(activity.getString(R.string.game_3d_model_place, model.displayName()));
+        return true;
+    }
+
+    boolean armImportedHudImage(Game3DHudImageAssets.Asset image, int x, int y) {
+        String shape = "hud_image";
+        if (!mounted || !ready || readOnly || playing || previewRequest || waitingDrop
+                || !allowSingletonPlacement(shape)) return false;
+        if (tab != 0) tabs.selectTab(tabs.getTabAt(0));
+        clearPlacement();
+        armedShape = shape;
+        armedHudImage = image;
+        if (x >= 0 && y >= 0) return placeHudWidget(shape, x, y);
+        sync();
+        message("Toque na tela para colocar a Imagem HUD.");
         return true;
     }
 
@@ -493,6 +550,9 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         clearPlacement();
         double x = event.getX() / view.getWidth(), y = event.getY() / view.getHeight();
         if (!(x >= 0 && x < 1 && y >= 0 && y < 1)) return false;
+        int hudX = (int) Math.round(x * 1000), hudY = (int) Math.round(y * 1000);
+        if ("hud_image".equals(shape)) return activity.pickHudImage(hudX, hudY);
+        if (Game3DNativeDocument.isPositionedHud(shape)) return placeHudWidget(shape, hudX, hudY);
         if (Game3DNativeDocument.isHudShape(shape)) return insertHudWidget(shape);
         armedShape = shape;
         waitingDrop = true;
@@ -511,10 +571,49 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         return true;
     }
 
+    private boolean placeHudWidget(String shape, int x, int y) {
+        if (!mounted || readOnly || playing || previewRequest || tab != 0 || !Game3DNativeDocument.isPositionedHud(shape)
+                || !allowSingletonPlacement(shape)) return false;
+        Game3DHudImageAssets.Asset image = "hud_image".equals(shape) ? armedHudImage : null;
+        clearPlacement();
+        int width = Game3DNativeDocument.defaultHudWidth(shape);
+        int height = Game3DNativeDocument.defaultHudHeight(shape);
+        boolean center = "hud_joystick".equals(shape) || "hud_image".equals(shape);
+        int left = Math.max(0, Math.min(1000 - width, center ? x - width / 2 : x));
+        int top = Math.max(0, Math.min(1000 - height, center ? y - height / 2 : y));
+        int id = "hud_image".equals(shape)
+                ? document.insertHudImage(image, left, top)
+                : document.insertPositionedHud(shape, left, top);
+        if (id == 0) return false;
+        selected = id;
+        propertiesOpen = true;
+        changed();
+        return true;
+    }
+
+    private void moveHudWidget(int id, int x, int y) {
+        if (!mounted || tab != 0 || id != selected || !editableObject(id) || playing || previewRequest) return;
+        var node = document.getObject(id);
+        if (node == null) return;
+        String shape = node.get("shape").getAsString();
+        if (!Game3DNativeDocument.isPositionedHud(shape)) return;
+        var next = Game3DNativeDocument.hudLayoutForEditor(node).deepCopy();
+        next.addProperty("x", x);
+        next.addProperty("y", y);
+        if (writeHudWidget(id, shape, next)) changed();
+    }
+
+    private boolean writeHudWidget(int id, String shape, JsonObject layout) {
+        var patch = new JsonObject();
+        patch.add(shape, layout);
+        return document.updateObject(id, patch);
+    }
+
     private void clearPlacement() {
         if (armedShape == null) return;
         armedShape = null;
         armedModel = null;
+        armedHudImage = null;
         waitingDrop = false;
         gestureEpoch++;
         bridge.command("arm", "false");
@@ -543,8 +642,11 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         var entries = menu.getMenu();
         boolean hudSelected = Game3DNativeDocument.isHudObject(document.getObject(selected));
         entries.add(0, 1, 0, "Mostrar grade").setIcon(R.drawable.ic_mtrl_grid).setCheckable(true).setChecked(grid);
-        entries.add(0, 2, 0, "Vista do cenário").setIcon(R.drawable.ic_mtrl_camera);
-        entries.add(0, 3, 0, "Centralizar no objeto").setIcon(R.drawable.ic_mtrl_center).setEnabled(selected != 0 && !hudSelected);
+        entries.add(0, 2, 0, "Vista do cenário").setIcon(R.drawable.ic_mtrl_camera).setEnabled(!cameraLocked);
+        entries.add(0, 3, 0, "Centralizar no objeto").setIcon(R.drawable.ic_mtrl_center)
+                .setEnabled(!cameraLocked && selected != 0 && !hudSelected);
+        entries.add(0, 10, 1, "Travar câmera de edição").setIcon(R.drawable.ic_game_lock)
+                .setCheckable(true).setChecked(cameraLocked).setEnabled(tab == 0 && !readOnly);
         entries.add(4, 5, 4, R.string.game_engine_toggle_inspector).setIcon(R.drawable.ic_mtrl_tune)
                 .setCheckable(true).setChecked(propertiesOpen && !fullscreen);
         entries.add(4, 6, 5, R.string.game_engine_toggle_palette).setIcon(R.drawable.ic_mtrl_palette)
@@ -596,6 +698,14 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
                     if (resizeMode) resizeMode = false;
                     else startResizeTool();
                 }
+                case 10 -> {
+                    if (tab != 0 || readOnly) return false;
+                    cameraLocked = !cameraLocked;
+                    // Revisions isolate pending transform callbacks from the old lock mode.
+                    publish();
+                    bridge.command("navigation_lock", Boolean.toString(cameraLocked));
+                    message(cameraLocked ? "Câmera travada. Selecione e arraste um objeto." : "Câmera de edição destravada.");
+                }
                 default -> { return false; }
             }
             sync();
@@ -614,7 +724,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
     }
 
     private void chooseView() {
-        if (!ready || playing) return;
+        if (!ready || playing || cameraLocked) return;
         String[] titles = {"Perspectiva", "Ortográfica", "Frente", "Trás", "Topo", "Base", "Esquerda", "Direita"};
         String[] keys = {"perspective", "orthographic", "front", "back", "top", "bottom", "left", "right"};
         new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
@@ -655,6 +765,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         if (tab == 2) renderObjects();
         publish();
         sync();
+        activity.scheduleAutosave();
     }
 
     private void publish() { bridge.publish(document.snapshot().toString(), selected, documentId); }
@@ -695,6 +806,15 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
             if (Game3DNativeDocument.isEmitter(node)) showParticles(id, node, editable);
             return;
         }
+        if (field == Game3DNativeQuickProperties.Field.HUD_IMAGE) {
+            if ("hud_image".equals(node.get("shape").getAsString())) showHudImageLayout(id, node, editable);
+            return;
+        }
+        if (field == Game3DNativeQuickProperties.Field.HUD_TEXT || field == Game3DNativeQuickProperties.Field.HUD_BAR) {
+            String shape = node.get("shape").getAsString();
+            if (Game3DNativeDocument.isPositionedHud(shape)) showHudWidget(id, shape, node, editable);
+            return;
+        }
         if (field == Game3DNativeQuickProperties.Field.WORLD_TEXT) {
             if (Game3DNativeDocument.isWorldText(node)) showWorldText(id, node, editable);
             return;
@@ -705,6 +825,10 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         }
         if (field == Game3DNativeQuickProperties.Field.SPAWN_LINK) {
             if (isCharacter(node)) showSpawnLink(id, node, editable);
+            return;
+        }
+        if (field == Game3DNativeQuickProperties.Field.CHARACTER_APPEARANCE) {
+            if (isCharacter(node)) showCharacterAppearance(id, node, editable);
             return;
         }
         if (field == Game3DNativeQuickProperties.Field.POINT_LIGHT) {
@@ -734,7 +858,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
             case ROTATION -> "Rotação";
             case SCALE -> "Escala";
             case STATE -> "Estado do objeto";
-            case COMPONENT, BOX_COLLIDER, CAMERA_PREVIEW, POINT_LIGHT, SPAWN_LINK, PHYSICS_BOX, WORLD_TEXT, PARTICLES -> null;
+            case COMPONENT, BOX_COLLIDER, CAMERA_PREVIEW, POINT_LIGHT, SPAWN_LINK, CHARACTER_APPEARANCE, PHYSICS_BOX, WORLD_TEXT, PARTICLES, HUD_TEXT, HUD_BAR, HUD_IMAGE -> null;
         };
         if (title == null) return;
         LinearLayout body = new LinearLayout(activity);
@@ -860,6 +984,44 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         dialog.show();
     }
 
+    private void showCharacterAppearance(int id, JsonObject actor, boolean editable) {
+        var visual = actor.getAsJsonObject("character_visual");
+        var dialog = new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                .setTitle("Aparência do personagem")
+                .setMessage(visual == null
+                        ? "Cápsula padrão. Você pode importar um GLB compatível (até 2 MiB)."
+                        : "Modelo GLB importado. Use os blocos de Animação nos Eventos para tocar um clipe.")
+                .setNegativeButton("Fechar", null);
+        if (editable) {
+            dialog.setPositiveButton("Importar GLB", (ignored, which) -> activity.pickCharacterModel(id));
+            if (visual != null) {
+                dialog.setNeutralButton("Voltar para cápsula", (ignored, which) -> restoreCharacterCapsule(id));
+            }
+        }
+        dialog.show();
+    }
+
+    String characterEditVisit() { return documentId; }
+
+    boolean canEditCharacterAppearance(int id) {
+        return mounted && !playing && !previewRequest && tab == 0
+                && editableObject(id) && isCharacter(document.getObject(id));
+    }
+
+    void applyCharacterAppearance(int id, Game3DCharacterAssets.Asset asset) {
+        if (!canEditCharacterAppearance(id)) return;
+        var current = document.getObject(id).getAsJsonObject("character_visual");
+        if (current != null && asset.id().equals(current.get("asset_id").getAsString()) && !current.has("clip")) return;
+        if (document.setCharacterVisual(id, asset)) changed();
+        else message("Não foi possível alterar a aparência do personagem.");
+    }
+
+    private void restoreCharacterCapsule(int id) {
+        if (!canEditCharacterAppearance(id)) return;
+        if (document.clearCharacterVisual(id)) changed();
+        else message("Não foi possível restaurar a cápsula.");
+    }
+
     private void showSpawnLink(int actorId, JsonObject actor, boolean editable) {
         if (!editable) {
             message("Desbloqueie o personagem para alterar o ponto de início.");
@@ -978,6 +1140,116 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
                 patch.add("emitter", emitter);
                 if (!document.updateObject(id, patch)) {
                     message("Não foi possível alterar as partículas.");
+                    return;
+                }
+                changed();
+                dialog.dismiss();
+            });
+        });
+        dialog.show();
+    }
+
+    private void showHudWidget(int id, String shape, JsonObject node, boolean editable) {
+        var style = node.getAsJsonObject(shape);
+        boolean bar = "hud_bar".equals(shape);
+        var body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(24), 0, dp(24), dp(8));
+        var scroll = new android.widget.ScrollView(activity);
+        scroll.addView(body);
+        String captionLabel = bar ? "Valor da barra (%)" : "Texto";
+        section(body, bar ? captionLabel : "Texto na tela");
+        EditText caption = input(body, captionLabel, style.get(bar ? "value" : "text").getAsString(), bar, editable);
+        if (!bar) caption.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(160)});
+        section(body, "Cor (#RRGGBB)");
+        EditText color = input(body, "Cor", style.get("color").getAsString(), false, editable);
+        section(body, "Posição e tamanho em % da tela");
+        String[] keys = {"x", "y", "width", "height"};
+        String[] labels = {"X", "Y", "Largura", "Altura"};
+        EditText[] dimensions = new EditText[keys.length];
+        for (int i = 0; i < keys.length; i++) {
+            section(body, labels[i]);
+            dimensions[i] = input(body, labels[i], number(style.get(keys[i]).getAsDouble() / 10), true, editable);
+        }
+        var builder = new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                .setTitle(bar ? "Barra HUD" : "Texto HUD").setView(scroll).setNegativeButton(editable ? "Cancelar" : "Fechar", null);
+        if (editable) builder.setPositiveButton("Aplicar", null);
+        var dialog = builder.create();
+        dialog.setOnShowListener(ignored -> {
+            if (!editable) return;
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                var layout = new JsonObject();
+                String captionValue = caption.getText().toString();
+                if (bar) {
+                    double value = boundedDecimal(caption, 0, 100, "Use de 0 a 100%.");
+                    if (!Double.isFinite(value)) return;
+                    if (value != Math.rint(value)) {
+                        caption.setError("Use um número inteiro.");
+                        return;
+                    }
+                    layout.addProperty("value", (int) value);
+                } else {
+                    if (captionValue.trim().isEmpty() || captionValue.codePointCount(0, captionValue.length()) > 80) {
+                        caption.setError("Use de 1 a 80 caracteres em uma linha.");
+                        return;
+                    }
+                    layout.addProperty("text", captionValue);
+                }
+                String hex = color.getText().toString().trim();
+                if (!hex.matches("#[0-9A-Fa-f]{6}")) {
+                    color.setError("Use #RRGGBB, por exemplo #FFFFFF.");
+                    return;
+                }
+                layout.addProperty("color", hex.toUpperCase(java.util.Locale.ROOT));
+                for (int i = 0; i < keys.length; i++) {
+                    double v = boundedDecimal(dimensions[i], i < 2 ? 0 : 5, i < 2 ? 95 : 100,
+                            i < 2 ? "Use de 0 a 95%." : "Use de 5 a 100%.");
+                    if (!Double.isFinite(v)) return;
+                    layout.addProperty(keys[i], Math.round(v * 10));
+                }
+                if (!writeHudWidget(id, shape, layout)) {
+                    message("O item HUD precisa caber na tela. Revise a posição e o tamanho.");
+                    return;
+                }
+                changed();
+                dialog.dismiss();
+            });
+        });
+        dialog.show();
+    }
+
+    private void showHudImageLayout(int id, JsonObject node, boolean editable) {
+        String shape = "hud_image";
+        var style = node.getAsJsonObject(shape);
+        var body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(24), 0, dp(24), dp(8));
+        var scroll = new android.widget.ScrollView(activity);
+        scroll.addView(body);
+        section(body, "Posição e tamanho em % da tela");
+        String[] keys = {"x", "y", "width", "height"};
+        String[] labels = {"X", "Y", "Largura", "Altura"};
+        EditText[] controls = new EditText[keys.length];
+        for (int i = 0; i < keys.length; i++) {
+            section(body, labels[i]);
+            controls[i] = input(body, labels[i], number(style.get(keys[i]).getAsDouble() / 10), true, editable);
+        }
+        var builder = new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                .setTitle("Imagem HUD").setView(scroll).setNegativeButton(editable ? "Cancelar" : "Fechar", null);
+        if (editable) builder.setPositiveButton("Aplicar", null);
+        var dialog = builder.create();
+        dialog.setOnShowListener(ignored -> {
+            if (!editable) return;
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                var layout = style.deepCopy();
+                for (int i = 0; i < keys.length; i++) {
+                    double v = boundedDecimal(controls[i], i < 2 ? 0 : 5, i < 2 ? 95 : 100,
+                            i < 2 ? "Use de 0 a 95%." : "Use de 5 a 100%.");
+                    if (!Double.isFinite(v)) return;
+                    layout.addProperty(keys[i], Math.round(v * 10));
+                }
+                if (!writeHudWidget(id, shape, layout)) {
+                    message("A imagem precisa caber na tela. Revise a posição e o tamanho.");
                     return;
                 }
                 changed();
@@ -1192,6 +1464,10 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         boolean isDesign = tab == 0;
         visible(tabs, !preview);
         visible(designPage, isDesign || preview);
+        visible(hudOverlay, isDesign && !preview);
+        hudOverlay.show(document.objects(), selected,
+                isDesign && !preview && !readOnly && Game3DNativeDocument.isPositionedHud(armedShape),
+                isDesign && !preview && !readOnly);
         visible(eventPage, tab == 1 && !preview);
         visible(objectPage, tab == 2 && !preview);
         visible(paletteScroll, paletteOpen && !fullscreen && !preview);

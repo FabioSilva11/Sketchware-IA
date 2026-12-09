@@ -37,6 +37,8 @@ public final class Game3DBlockCatalog {
         BOOLEAN_LITERAL("%m.bool", "true", null),
         VARIABLE_NAME("%s", "valor", null),
         CODE_SOURCE("%s", "", null),
+        HUD_TEXT_LITERAL("%s", "Texto", null),
+        CLIP_NAME("%s", "", null),
         OBJECT_ID("%m.game3dObject", "", null),
         NUMBER_EXPRESSION("%d", "0", NUMBER),
         BOOLEAN_EXPRESSION("%b", "", BOOLEAN);
@@ -64,15 +66,21 @@ public final class Game3DBlockCatalog {
                 if (text == null || text.length() > MAX_CODE_SOURCE_LENGTH) return false;
                 return text.codePoints().noneMatch(cp -> cp >= 0xd800 && cp <= 0xdfff);
             }
+            if (this == HUD_TEXT_LITERAL) {
+                if (text == null || text.codePointCount(0, text.length()) > 80) return false;
+                return text.codePoints().noneMatch(cp -> cp < 32 || cp == 0x2028 || cp == 0x2029
+                        || cp >= 0xd800 && cp <= 0xdfff);
+            }
             if (text == null || text.length() > 64) return false;
             return switch (this) {
                 case NUMBER_LITERAL, NUMBER_EXPRESSION -> NUMERIC_TEXT.matcher(text).matches()
                         && Math.abs(Double.parseDouble(text)) <= 1_000_000;
                 case BOOLEAN_LITERAL -> "true".equals(text) || "false".equals(text);
                 case VARIABLE_NAME -> VARIABLE_TEXT.matcher(text).matches();
+                case CLIP_NAME -> Game3DCharacterProfile.isClipName(text);
                 case OBJECT_ID -> OBJECT_ID_TEXT.matcher(text).matches()
                         && Long.parseLong(text) <= Integer.MAX_VALUE;
-                case BOOLEAN_EXPRESSION, CODE_SOURCE -> false;
+                case BOOLEAN_EXPRESSION, CODE_SOURCE, HUD_TEXT_LITERAL -> false;
             };
         }
     }
@@ -130,12 +138,19 @@ public final class Game3DBlockCatalog {
                     block("add", "%d + %d", NUMBER, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
                     block("subtract", "%d − %d", NUMBER, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
                     block("multiply", "%d × %d", NUMBER, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
-                    block("divide", "%d ÷ %d", NUMBER, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION)),
+                    block("divide", "%d ÷ %d", NUMBER, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
+                    block("absolute", "valor absoluto de %d", NUMBER, 0, NUMBER_EXPRESSION),
+                    block("minimum", "menor entre %d e %d", NUMBER, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
+                    block("maximum", "maior entre %d e %d", NUMBER, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
+                    block("remainder", "resto de %d ÷ %d", NUMBER, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION)),
             category("conditions", "Condições", 0xFF59A85B,
                     block("boolean", "valor lógico %m.bool", BOOLEAN, 0, BOOLEAN_LITERAL),
                     block("less_than", "%d < %d", BOOLEAN, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
                     block("greater_than", "%d > %d", BOOLEAN, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
                     block("equal", "%d = %d", BOOLEAN, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
+                    block("less_or_equal", "%d ≤ %d", BOOLEAN, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
+                    block("greater_or_equal", "%d ≥ %d", BOOLEAN, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
+                    block("not_equal", "%d ≠ %d", BOOLEAN, 0, NUMBER_EXPRESSION, NUMBER_EXPRESSION),
                     block("and", "%b e %b", BOOLEAN, 0, BOOLEAN_EXPRESSION, BOOLEAN_EXPRESSION),
                     block("or", "%b ou %b", BOOLEAN, 0, BOOLEAN_EXPRESSION, BOOLEAN_EXPRESSION),
                     block("not", "não %b", BOOLEAN, 0, BOOLEAN_EXPRESSION)),
@@ -156,6 +171,14 @@ public final class Game3DBlockCatalog {
                     block("get_velocity_y", "velocidade Y de %m.game3dObject", NUMBER, 0, OBJECT_ID),
                     block("get_velocity_z", "velocidade Z de %m.game3dObject", NUMBER, 0, OBJECT_ID),
                     block("is_grounded", "%m.game3dObject no chão", BOOLEAN, 0, OBJECT_ID)),
+            category("hud", "HUD", 0xFF167E91,
+                    block("set_hud_text", "definir texto de %m.game3dObject para %s", STATEMENT, 0,
+                            OBJECT_ID, HUD_TEXT_LITERAL),
+                    block("set_hud_bar", "definir barra de %m.game3dObject para %d", STATEMENT, 0,
+                            OBJECT_ID, NUMBER_EXPRESSION)),
+            category("animation", "Animação", 0xFFC04F82,
+                    block("play_character_animation", "tocar animação de %m.game3dObject clipe %s", STATEMENT, 0, OBJECT_ID, CLIP_NAME),
+                    block("stop_character_animation", "parar animação de %m.game3dObject", STATEMENT, 0, OBJECT_ID)),
             category("source", "Código", 0xFF7558BC,
                     block("add_source", "Add Source %s", STATEMENT, 0, CODE_SOURCE)));
 
@@ -192,8 +215,10 @@ public final class Game3DBlockCatalog {
         return switch (op) {
             case "joystick_x", "joystick_y" -> "hud_joystick";
             case "button_pressed" -> "hud_button";
+            case "set_hud_text" -> "hud_text";
+            case "set_hud_bar" -> "hud_bar";
             case "set_velocity", "get_velocity_x", "get_velocity_y", "get_velocity_z", "is_grounded",
-                 "bind_joystick", "bind_jump" -> "character";
+                 "bind_joystick", "bind_jump", "play_character_animation", "stop_character_animation" -> "character";
             default -> null;
         };
     }
