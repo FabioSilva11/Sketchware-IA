@@ -39,7 +39,7 @@ public final class Game3DNativeDocument {
             Map.entry("cube", "Cubo"), Map.entry("sphere", "Esfera"), Map.entry("cylinder", "Cilindro"),
             Map.entry("capsule", "Cápsula"), Map.entry("plane", "Plano"), Map.entry("cone", "Cone"),
             Map.entry("pyramid", "Pirâmide"), Map.entry("torus", "Toro"), Map.entry("platform", "Plataforma"),
-            Map.entry("group", "Objeto vazio"), Map.entry("ramp", "Rampa"),
+            Map.entry("group", "Objeto vazio"), Map.entry("ramp", "Rampa"), Map.entry("terrain", "Terreno"),
             Map.entry("triangular_prism", "Prisma triangular"), Map.entry("hemisphere", "Hemisfério"),
             Map.entry("character", "Personagem"), Map.entry("camera", "Câmera"),
             Map.entry("world_text", "Texto 3D"), Map.entry("particles_3d", "Partículas 3D"), Map.entry("point_light", "Luz pontual"), Map.entry("collider_box", "Colisor de caixa"),
@@ -210,7 +210,7 @@ public final class Game3DNativeDocument {
         if ("trigger_box".equals(shape) && hasShape(shape)) return 0;
         if ("collider_box".equals(shape) && countShape(shape) >= BOX_COLLIDER_LIMIT) return 0;
         if ("particles_3d".equals(shape) && countShape(shape) >= PARTICLE_EMITTER_LIMIT) return 0;
-        if ("camera".equals(shape)) return hasShape(shape) ? 0 : insertObject(shape, LABELS.get(shape), null, x, y + 3.0, z);
+        if ("camera".equals(shape)) return insertObject(shape, LABELS.get(shape), null, x, y + 3.0, z);
         if ("point_light".equals(shape)) return countShape(shape) >= POINT_LIGHT_LIMIT ? 0
                 : insertObject(shape, LABELS.get(shape), null, x, y + 1.8, z);
         if ("hud_image".equals(shape)) return 0;
@@ -303,7 +303,11 @@ public final class Game3DNativeDocument {
         inserted.addProperty("name", name);
         if ("camera".equals(shape)) {
             inserted.add("rotation", axes(-18, 0, 0));
-            inserted.addProperty("active", false);
+            inserted.addProperty("camera_preview", false);
+        }
+        if (isTerrain(inserted)) {
+            inserted.add("scale", axes(16, 1, 16));
+            inserted.add("terrain", terrainProfile("grass", new double[TERRAIN_POINT_COUNT]));
         }
         if (isPointLight(inserted)) inserted.add("point_light", pointLight("#FFFFFF", 1.4, 6.0));
         if (isPhysicsBox(inserted)) inserted.add("rigid_body", rigidBody(1.0, true));
@@ -390,6 +394,66 @@ public final class Game3DNativeDocument {
         return object != null && "particles_3d".equals(object.get("shape").getAsString());
     }
 
+    static final int TERRAIN_GRID_SIZE = 3;
+    static final int TERRAIN_POINT_COUNT = TERRAIN_GRID_SIZE * TERRAIN_GRID_SIZE;
+    static final double TERRAIN_MIN_HEIGHT = -4;
+    static final double TERRAIN_MAX_HEIGHT = 8;
+    private static final Set<String> TERRAIN_SURFACES = Set.of("grass", "earth", "stone");
+    private static final Set<String> TEXTURABLE_SHAPES = Set.of("terrain", "cube", "plane", "platform", "ramp");
+
+    static boolean isTerrain(JsonObject object) {
+        return object != null && "terrain".equals(object.get("shape").getAsString());
+    }
+
+    private static JsonObject terrainProfile(String surface, double[] heights) {
+        var profile = new JsonObject();
+        profile.addProperty("surface", surface);
+        var samples = new JsonArray(heights.length);
+        for (double height : heights) samples.add(height);
+        profile.add("heights", samples);
+        return profile;
+    }
+
+    boolean setTerrain(int id, String surface, double[] heights) {
+        if (surface == null || !TERRAIN_SURFACES.contains(surface)
+                || heights == null || heights.length != TERRAIN_POINT_COUNT) return false;
+        double[] samples = heights.clone();
+        for (double height : samples) {
+            if (!Double.isFinite(height) || height < TERRAIN_MIN_HEIGHT || height > TERRAIN_MAX_HEIGHT) {
+                return false;
+            }
+        }
+        JsonObject next = snapshot();
+        JsonObject object = find(next, id);
+        if (!isTerrain(object) || locked(object)) return false;
+        object.add("terrain", terrainProfile(surface, samples));
+        return commit(next);
+    }
+
+    static boolean supportsSurfaceTexture(String shape) {
+        return shape != null && TEXTURABLE_SHAPES.contains(shape);
+    }
+
+    boolean setSurfaceTexture(int id, String assetId, String format) {
+        if (!Game3DHudImageAssets.isAssetId(assetId) || !Game3DHudImageAssets.isSurfaceTextureFormat(format)) return false;
+        JsonObject next = snapshot();
+        JsonObject target = find(next, id);
+        if (target == null || locked(target) || !supportsSurfaceTexture(target.get("shape").getAsString())) return false;
+        var texture = new JsonObject();
+        texture.addProperty("asset_id", assetId);
+        texture.addProperty("format", format);
+        target.add("surface_texture", texture);
+        return commit(next);
+    }
+
+    boolean clearSurfaceTexture(int id) {
+        JsonObject next = snapshot();
+        JsonObject target = find(next, id);
+        if (target == null || locked(target) || !supportsSurfaceTexture(target.get("shape").getAsString())) return false;
+        target.remove("surface_texture");
+        return commit(next);
+    }
+
     static boolean isWorldText(JsonObject object) {
         return object != null && "world_text".equals(object.get("shape").getAsString());
     }
@@ -469,11 +533,38 @@ public final class Game3DNativeDocument {
         return commit(next);
     }
 
+    int cameraPreviewId() {
+        int legacyVisible = 0;
+        int legacyHidden = 0;
+        for (JsonElement entry : state.getAsJsonArray("objects")) {
+            JsonObject camera = entry.getAsJsonObject();
+            if (!isCamera(camera)) continue;
+            int id = camera.get("id").getAsInt();
+            if (camera.has("camera_preview")) {
+                if (camera.get("camera_preview").getAsBoolean()) return id;
+            } else if (camera.get("active").getAsBoolean()) {
+                if (camera.get("visible").getAsBoolean()) {
+                    if (legacyVisible == 0) legacyVisible = id;
+                } else if (legacyHidden == 0) legacyHidden = id;
+            }
+        }
+        return legacyVisible != 0 ? legacyVisible : legacyHidden;
+    }
+
     boolean setCameraPreview(int id, boolean enabled) {
-        if (!isCamera(getObject(id))) return false;
-        JsonObject patch = new JsonObject();
-        patch.addProperty("active", enabled);
-        return updateObject(id, patch);
+        JsonObject next = snapshot();
+        JsonObject target = find(next, id);
+        if (!isCamera(target) || locked(target)) return false;
+        if ((cameraPreviewId() == id) == enabled) return true;
+
+        for (JsonElement entry : next.getAsJsonArray("objects")) {
+            JsonObject camera = entry.getAsJsonObject();
+            if (!isCamera(camera)) continue;
+            // Legacy "active" meant startup selection, not runtime availability.
+            if (!camera.has("camera_preview")) camera.addProperty("active", true);
+            camera.addProperty("camera_preview", camera == target && enabled);
+        }
+        return commit(next);
     }
 
     boolean hasCharacter() { return hasShape("character"); }
@@ -537,9 +628,9 @@ public final class Game3DNativeDocument {
                 || (!"hud_image".equals(shape) && patch.has("hud_image"))) return false;
         if (!isHudObject(object) && patch.has("shape") && patch.get("shape").isJsonPrimitive()
                 && isHudShape(patch.get("shape").getAsString())) return false;
-        if (patch.has("shape") && (isCamera(object) || isPointLight(object) || isBoxCollider(object) || isTrigger(object) || isSpawnPoint(object) || isPhysicsBox(object) || isWorldText(object) || isEmitter(object)
+        if (patch.has("shape") && (isCamera(object) || isPointLight(object) || isBoxCollider(object) || isTrigger(object) || isSpawnPoint(object) || isPhysicsBox(object) || isWorldText(object) || isEmitter(object) || isTerrain(object)
                 || (patch.get("shape").isJsonPrimitive()
-                && Set.of("camera", "point_light", "collider_box", "trigger_box", "spawn_point", "physics_box", "world_text", "particles_3d").contains(patch.get("shape").getAsString())))) return false;
+                && Set.of("camera", "point_light", "collider_box", "trigger_box", "spawn_point", "physics_box", "world_text", "particles_3d", "terrain").contains(patch.get("shape").getAsString())))) return false;
         if (patch.has("parent_id")) {
             try {
                 int parent = (int) integer(patch.get("parent_id"), 0, Integer.MAX_VALUE);
@@ -604,6 +695,16 @@ public final class Game3DNativeDocument {
     public boolean canRedo() { return !future.isEmpty(); }
     public boolean undo() { return restore(past, future); }
     public boolean redo() { return restore(future, past); }
+
+    /** Project-level scene deletion must not leave Undo/Redo with a broken committed destination. */
+    void pruneHistoryForDeletedScene(int deletedId) {
+        past.removeIf(entry -> targetsScene(entry.graph(), deletedId));
+        future.removeIf(entry -> targetsScene(entry.graph(), deletedId));
+    }
+
+    private static boolean targetsScene(JsonObject graph, int targetId) {
+        return graph.has("program") && Game3DBlockAstCodec.sceneTargetIds(graph.getAsJsonObject("program")).contains(targetId);
+    }
 
     /** Validate an already-parsed v1-v3 object and import it transactionally. */
     public boolean importLegacy(JsonObject legacy) {

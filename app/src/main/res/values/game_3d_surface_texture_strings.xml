@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="game_3d_surface_texture">Textura</string>
+    <string name="game_3d_surface_texture_default">Padrão</string>
+    <string name="game_3d_surface_texture_custom">Personalizada</string>
+    <string name="game_3d_surface_texture_set">Esta superfície usa uma imagem própria. Você pode trocá-la ou voltar ao acabamento original.</string>
+    <string name="game_3d_surface_texture_hint">Escolha uma imagem PNG ou JPEG. Ela muda só a aparência deste objeto, sem mudar o relevo ou a colisão.</string>
+    <string name="game_3d_surface_texture_choose">Escolher imagem</string>
+    <string name="game_3d_surface_texture_replace">Trocar imagem</string>
+    <string name="game_3d_surface_texture_remove">Remover textura</string>
+    <string name="game_3d_surface_texture_close">Fechar</string>
+    <string name="game_3d_surface_texture_android">Importar texturas requer Android 9 ou mais recente.</string>
+    <string name="game_3d_surface_texture_picker_error">Não foi possível abrir a imagem pelo seletor do Android.</string>
+    <string name="game_3d_surface_texture_invalid">Não foi possível importar a textura. Escolha uma imagem PNG ou JPEG válida.</string>
+    <string name="game_3d_surface_texture_cancelled">A textura não foi aplicada porque a cena ou o objeto mudou.</string>
+    <string name="game_3d_surface_texture_budget">A cena atingiu o limite de imagens. Use uma imagem menor, reaproveite uma textura ou remova outra imagem da cena.</string>
+    <string name="game_3d_surface_texture_reselect">Abra Textura e escolha a imagem de novo.</string>
+</resources>

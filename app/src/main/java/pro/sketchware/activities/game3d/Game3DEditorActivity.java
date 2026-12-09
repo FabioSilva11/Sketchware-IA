@@ -123,6 +123,15 @@ public final class Game3DEditorActivity extends GodotActivity {
                     return super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true);
                 }
             }, this::onPickedHudImage);
+    private record SurfaceTextureTarget(int sceneId, int id, String sceneVisit, long revision, String previous) {}
+    private SurfaceTextureTarget pendingSurfaceTexture;
+    private final ActivityResultLauncher<String[]> pickSurfaceTextureDocument = registerForActivityResult(
+            new ActivityResultContracts.OpenDocument() {
+                @NonNull @Override
+                public Intent createIntent(@NonNull Context context, @NonNull String[] input) {
+                    return super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+                }
+            }, this::onPickedSurfaceTexture);
     private int pendingModelScene;
     private boolean importingModel;
     private boolean readingModels;
@@ -169,6 +178,10 @@ public final class Game3DEditorActivity extends GodotActivity {
                     var next = document.getProgram();
                     if (encoded.has(requestedEvent)) next.add(requestedEvent, encoded.get(requestedEvent));
                     else next.remove(requestedEvent);
+                    if (!scenes.allowsSceneTargets(requestedScene, next)) {
+                        Toast.makeText(this, R.string.game_3d_scene_invalid_transition, Toast.LENGTH_LONG).show();
+                        return;
+                    }
                     String generation = result.getData().getStringExtra(Game3DNativeBlocksActivity.EXTRA_DRAFT_GENERATION);
                     BlockDraftReceipt receipt = null;
                     if (generation != null) {
@@ -198,7 +211,7 @@ public final class Game3DEditorActivity extends GodotActivity {
 
     private void launchImmersivePreview() {
         try {
-            startActivity(Game3DPreviewActivity.createIntent(this, scenes.runtimeScene(activeSceneId), projectId));
+            startActivity(Game3DPreviewActivity.createIntent(this, scenes.runtimeCollection(), activeSceneId, projectId));
         } catch (IllegalArgumentException invalid) {
             GameSourceDialog.showError(this, invalid.getMessage());
         } catch (IOException | RuntimeException error) {
@@ -377,7 +390,7 @@ public final class Game3DEditorActivity extends GodotActivity {
             hudImageMessage("Importar Imagem HUD requer Android 9 ou mais recente.");
             return false;
         }
-        if (importingHudImage || pendingImageScene != 0) {
+        if (imageImportBusy()) {
             hudImageMessage("Já existe uma imagem sendo selecionada ou importada.");
             return false;
         }
@@ -428,6 +441,94 @@ public final class Game3DEditorActivity extends GodotActivity {
                 hudImageMessage("A imagem não foi inserida porque a cena ou o editor mudou.");
             });
         });
+    }
+
+    void pickSurfaceTexture(int id) {
+        var target = surfaceTextureTarget(id);
+        if (target == null || imageImportBusy() || !editor.beforeOpeningBlocks()) return;
+        if (!Game3DHudImageAndroidDecoder.isSupported()) {
+            surfaceTextureMessage(getString(R.string.game_3d_surface_texture_android));
+            return;
+        }
+        pendingSurfaceTexture = target;
+        try {
+            pickSurfaceTextureDocument.launch(new String[]{"image/png", "image/jpeg"});
+        } catch (RuntimeException unavailable) {
+            pendingSurfaceTexture = null;
+            surfaceTextureMessage(getString(R.string.game_3d_surface_texture_picker_error));
+        }
+    }
+
+    private boolean imageImportBusy() {
+        return importingHudImage || pendingImageScene != 0 || pendingSurfaceTexture != null;
+    }
+
+    private SurfaceTextureTarget surfaceTextureTarget(int id) {
+        if (activeSceneId == 0 || hudImageStore == null || readOnly || editor == null || isFinishing()
+                || isDestroyed() || !editor.canEditSurfaceTexture(id)) return null;
+        var texture = document.getObject(id).get("surface_texture");
+        return new SurfaceTextureTarget(activeSceneId, id, editor.surfaceTextureEditVisit(),
+                editor.surfaceTextureEditRevision(), texture == null ? "" : texture.toString());
+    }
+
+    private void onPickedSurfaceTexture(@Nullable Uri uri) {
+        var target = pendingSurfaceTexture;
+        pendingSurfaceTexture = null;
+        if (uri == null || isFinishing() || isDestroyed()) return;
+        if (target == null) {
+            surfaceTextureMessage(getString(R.string.game_3d_surface_texture_reselect));
+            return;
+        }
+        if (!target.equals(surfaceTextureTarget(target.id()))) {
+            surfaceTextureMessage(getString(R.string.game_3d_surface_texture_cancelled));
+            return;
+        }
+        Context application = getApplicationContext();
+        if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()) || uri.getAuthority() == null
+                || !DocumentsContract.isDocumentUri(application, uri)) {
+            surfaceTextureMessage(getString(R.string.game_3d_surface_texture_picker_error));
+            return;
+        }
+        var store = hudImageStore;
+        JsonObject scene = document.snapshot();
+        importingHudImage = true;
+        try {
+            HUD_IMAGE_IO.execute(() -> {
+                Game3DHudImageAssets.Asset asset;
+                boolean fits;
+                try (var input = application.getContentResolver().openInputStream(uri)) {
+                    if (input == null) throw new IOException();
+                    asset = store.importSurfaceTexture(input);
+                    fits = store.surfaceTextureFits(scene, target.id(), asset);
+                } catch (IOException | RuntimeException invalid) {
+                    runOnUiThread(() -> {
+                        importingHudImage = false;
+                        if (target.equals(surfaceTextureTarget(target.id()))) {
+                            surfaceTextureMessage(getString(R.string.game_3d_surface_texture_invalid));
+                        }
+                    });
+                    return;
+                }
+                runOnUiThread(() -> {
+                    importingHudImage = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!target.equals(surfaceTextureTarget(target.id()))) {
+                        surfaceTextureMessage(getString(R.string.game_3d_surface_texture_cancelled));
+                    } else if (!fits) {
+                        surfaceTextureMessage(getString(R.string.game_3d_surface_texture_budget));
+                    } else if (!editor.applySurfaceTexture(target.id(), asset)) {
+                        surfaceTextureMessage(getString(R.string.game_3d_surface_texture_cancelled));
+                    }
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException busy) {
+            importingHudImage = false;
+            surfaceTextureMessage(getString(R.string.game_3d_surface_texture_invalid));
+        }
+    }
+
+    private void surfaceTextureMessage(String detail) {
+        Toast.makeText(this, detail, Toast.LENGTH_LONG).show();
     }
 
     private void hudImageMessage(String detail) {
@@ -530,6 +631,14 @@ public final class Game3DEditorActivity extends GodotActivity {
             objects.add(summary);
             if ("character".equals(object.get("shape").getAsString())) characterId = object.get("id").getAsInt();
         }
+        JsonArray destinations = new JsonArray();
+        for (var scene : scenes.listScenes()) {
+            if (scene.id() == activeSceneId) continue;
+            var summary = new JsonObject();
+            summary.addProperty("id", scene.id());
+            summary.addProperty("name", scene.name());
+            destinations.add(summary);
+        }
         String program = document.getProgram().toString();
         String sceneObjects = objects.toString();
         // Retain the old fingerprint so attached drafts saved by v1 can still be read.
@@ -548,6 +657,7 @@ public final class Game3DEditorActivity extends GodotActivity {
             editBlocks.launch(new Intent(this, Game3DNativeBlocksActivity.class)
                     .putExtra(Game3DNativeBlocksActivity.EXTRA_PROGRAM, program)
                     .putExtra(Game3DNativeBlocksActivity.EXTRA_OBJECTS, sceneObjects)
+                    .putExtra(Game3DNativeBlocksActivity.EXTRA_SCENES, destinations.toString())
                     .putExtra(Game3DNativeBlocksActivity.EXTRA_EVENT, event)
                     .putExtra(Game3DNativeBlocksActivity.EXTRA_DRAFT_PROJECT, projectId)
                     .putExtra(Game3DNativeBlocksActivity.EXTRA_DRAFT_SCENE, activeSceneId)
@@ -749,10 +859,19 @@ public final class Game3DEditorActivity extends GodotActivity {
                     .setMessage(getString(R.string.game_3d_scene_delete_body, item.name()))
                     .setNegativeButton(android.R.string.cancel, null)
                     .setPositiveButton(R.string.game_3d_scene_delete, (dialog, which) -> {
+                        if (!captureActiveScene()) {
+                            sceneOperationFailed();
+                            return;
+                        }
+                        if (scenes.hasInboundSceneReferences(item.id())) {
+                            Toast.makeText(this, R.string.game_3d_scene_delete_referenced, Toast.LENGTH_LONG).show();
+                            return;
+                        }
                         if (!scenes.deleteScene(item.id())) sceneOperationFailed();
                         else if (item.id() == activeSceneId) {
                             if (!loadScene(scenes.initialId(), false)) sceneOperationFailed();
                         } else {
+                            document.pruneHistoryForDeletedScene(item.id());
                             editor.refreshSceneLabel();
                             scheduleAutosave();
                         }

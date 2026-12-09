@@ -20,4 +20,6 @@
     <string name="game_3d_scene_save_and_open">Salvar e abrir</string>
     <string name="game_3d_scene_blocks_mismatch">Os blocos pertencem a outra cena e não foram aplicados.</string>
     <string name="game_3d_export_glb_unavailable">A exportação de projetos com modelos GLB ainda não está disponível. O projeto e os modelos foram preservados.</string>
+    <string name="game_3d_scene_delete_referenced">Esta cena é destino de um bloco de outra cena. Remova ou ajuste o bloco antes de excluir a cena.</string>
+    <string name="game_3d_scene_invalid_transition">Escolha outra cena existente como destino da troca.</string>
 </resources>

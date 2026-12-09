@@ -64,7 +64,10 @@ public final class Game3DBlockAstCodec {
         JsonObject result = new JsonObject();
         for (var event : Game3DBlockCatalog.events()) {
             Integer root = workspace.eventRoots().get(event.id());
-            if (root != null) result.add(event.id(), encoder.chain(root, 1));
+            if (root != null) {
+                encoder.event = event.id();
+                result.add(event.id(), encoder.chain(root, 1));
+            }
         }
         require(result.size() == workspace.eventRoots().size(), "Evento 3D desconhecido.");
         require(encoder.variables.containsAll(encoder.reads), "Variável de bloco não declarada.");
@@ -86,6 +89,21 @@ public final class Game3DBlockAstCodec {
         // Check cross-event declarations and native ownership after conversion.
         encode(result);
         return result;
+    }
+
+    /** Collection-level targets in executable blocks only, including nested stacks. */
+    public static Set<Integer> sceneTargetIds(JsonObject program) {
+        Set<Integer> targets = new HashSet<>();
+        for (NativeBlock block : decode(program).blocks()) {
+            var def = Game3DBlockCatalog.find(block.opCode());
+            if (def == null) continue;
+            for (int i = 0; i < def.arity(); i++) {
+                if (def.arguments().get(i) == ArgumentKind.SCENE_ID) {
+                    targets.add(Integer.parseInt(block.parameters().get(i)));
+                }
+            }
+        }
+        return Set.copyOf(targets);
     }
 
     /**
@@ -110,6 +128,7 @@ public final class Game3DBlockAstCodec {
         final Set<String> reads = new HashSet<>();
         int count;
         int sourceLength;
+        String event;
 
         Encoder(Map<Integer, NativeBlock> beans) { this.beans = beans; }
 
@@ -137,6 +156,8 @@ public final class Game3DBlockAstCodec {
         JsonObject node(NativeBlock block, ResultKind expected, int depth) {
             boolean hasElse = NATIVE_IF_ELSE.equals(block.opCode());
             BlockDef def = definition(hasElse ? "if" : block.opCode(), expected);
+            require(!"switch_scene".equals(def.op()) || Game3DBlockCatalog.allowsSceneSwitch(event),
+                    "Troque de cena em um evento de botão ou gatilho.");
             require((hasElse ? "e" : def.nativeType()).equals(block.type()), "Forma nativa incompatível com o bloco.");
             require(block.parameters().size() == def.arity(), "Quantidade de argumentos inválida.");
             require(expected == ResultKind.STATEMENT || block.nextBlock() == NONE,
@@ -175,7 +196,7 @@ public final class Game3DBlockAstCodec {
             }
             require(kind.acceptsNativeLiteral(value), "Argumento de bloco inválido.");
             return switch (kind) {
-                case OBJECT_ID -> new JsonPrimitive(nativeId(value));
+                case OBJECT_ID, SCENE_ID -> new JsonPrimitive(nativeId(value));
                 case NUMBER_LITERAL -> new JsonPrimitive(Double.parseDouble(value));
                 case BOOLEAN_LITERAL -> new JsonPrimitive(Boolean.parseBoolean(value));
                 case VARIABLE_NAME, HUD_TEXT_LITERAL, CLIP_NAME -> new JsonPrimitive(value);
@@ -237,9 +258,10 @@ public final class Game3DBlockAstCodec {
                     require(token.isBoolean(), "Valor lógico inválido.");
                     yield Boolean.toString(token.getAsBoolean());
                 }
-                case OBJECT_ID -> {
+                case OBJECT_ID, SCENE_ID -> {
                     double id = number(value, Integer.MAX_VALUE);
-                    require(id >= 1 && id == Math.floor(id), "ID de objeto inválido.");
+                    require(id >= 1 && id == Math.floor(id),
+                            kind == ArgumentKind.SCENE_ID ? "ID de cena inválido." : "ID de objeto inválido.");
                     yield Integer.toString((int) id);
                 }
                 case CODE_SOURCE -> {

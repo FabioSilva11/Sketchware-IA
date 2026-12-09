@@ -26,6 +26,7 @@ final class Game3DPaletteCatalog {
     );
 
     private static final List<GamePaletteView.PaletteEntry> SURFACES = List.of(
+            analogous("terrain", "Terreno", GameObjectBean.TYPE_PLATFORM, R.drawable.ic_mtrl_map),
             analogous("plane", "Plano", GameObjectBean.TYPE_HUD_PANEL),
             analogous("platform", "Plataforma", GameObjectBean.TYPE_PLATFORM),
             analogous("ramp", "Rampa", GameObjectBean.TYPE_PLATFORM, R.drawable.ic_mtrl_category)

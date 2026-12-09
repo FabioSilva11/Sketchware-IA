@@ -1,5 +1,7 @@
 package pro.sketchware.activities.game3d;
 
+import com.google.gson.JsonObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -13,16 +15,21 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 
-/** Bounded, content-addressed HUD image storage. Always use verified read bytes, not a reopened path. */
+/** Bounded, content-addressed project image storage. Always use verified read bytes, not a reopened path. */
 final class Game3DHudImageAssets {
     static final String DIRECTORY = "game3d-hud-images";
     static final int MAX_BYTES = 4 * 1024 * 1024;
     static final int MAX_DIMENSION = 2048;
     static final int MAX_PIXELS = 2 * 1024 * 1024;
+    // Keep the combined HUD + surface budget aligned with scene_playtest.gd.
+    static final int MAX_SCENE_IMAGES = 64;
+    static final int MAX_SCENE_PIXELS = 8 * 1024 * 1024;
     private static final String SUFFIX = ".image";
     private static final Pattern ID = Pattern.compile("[0-9a-f]{64}");
     private static final String INVALID = "Imagem inválida ou incompleta. Use PNG, JPEG ou WebP estático.";
@@ -57,11 +64,70 @@ final class Game3DHudImageAssets {
         return value != null && ID.matcher(value).matches();
     }
 
+    static boolean isSurfaceTextureFormat(String format) {
+        return "png".equals(format) || "jpg".equals(format);
+    }
+
+    /** Call on the I/O worker with the detached, validated snapshot from the editor. */
+    boolean surfaceTextureFits(JsonObject scene, int targetId, Asset newAsset) throws IOException {
+        require(targetId > 0 && newAsset != null && newAsset.format() != null
+                        && isAssetId(newAsset.id()) && isSurfaceTextureFormat(newAsset.format().extension),
+                "A textura precisa ser uma imagem PNG ou JPEG.");
+        var references = sceneImageReferences(scene, targetId, newAsset);
+        return fitsSceneImageBudget(references, id -> newAsset.id().equals(id) ? newAsset : read(id).asset());
+    }
+
+    static TreeMap<String, String> sceneImageReferences(JsonObject scene, int targetId, Asset replacement)
+            throws IOException {
+        var references = new TreeMap<String, String>();
+        boolean found = targetId == 0;
+        for (var value : scene.getAsJsonArray("objects")) {
+            var node = value.getAsJsonObject();
+            String shape = node.get("shape").getAsString();
+            if (targetId > 0 && node.get("id").getAsInt() == targetId) {
+                found = Game3DNativeDocument.supportsSurfaceTexture(shape);
+                if (found) addImageReference(references, replacement.id(), replacement.format().extension);
+                continue;
+            }
+            var image = node.getAsJsonObject("hud_image".equals(shape) ? "hud_image" : "surface_texture");
+            if (image != null) addImageReference(references, image.get("asset_id").getAsString(), image.get("format").getAsString());
+        }
+        require(found, "O objeto não aceita texturas.");
+        return references;
+    }
+
+    static void addImageReference(Map<String, String> references, String id, String format) throws IOException {
+        String previous = references.putIfAbsent(id, format);
+        require(previous == null || previous.equals(format), "Uma imagem do projeto tem formatos incompatíveis.");
+    }
+
+    interface MetadataSource { Asset read(String id) throws IOException; }
+
+    static boolean fitsSceneImageBudget(Map<String, String> references, MetadataSource source) throws IOException {
+        if (references.size() > MAX_SCENE_IMAGES) return false;
+        long pixels = 0;
+        for (var reference : references.entrySet()) {
+            var asset = source.read(reference.getKey());
+            require(asset != null && reference.getValue().equals(asset.format().extension),
+                    "O tipo de uma imagem do projeto mudou.");
+            pixels += (long) asset.width() * asset.height();
+            if (pixels > MAX_SCENE_PIXELS) return false;
+        }
+        return true;
+    }
+
     /** The caller owns the stream. Validation happens before any file is created. */
-    Asset importImage(InputStream source) throws IOException {
+    Asset importImage(InputStream source) throws IOException { return importImage(source, false); }
+
+    Asset importSurfaceTexture(InputStream source) throws IOException { return importImage(source, true); }
+
+    private Asset importImage(InputStream source, boolean surfaceTexture) throws IOException {
         if (source == null) throw new IOException("Não foi possível abrir a imagem.");
         byte[] bytes = readBounded(source);
         Asset asset = inspect(bytes, digest(bytes));
+        if (surfaceTexture && !isSurfaceTextureFormat(asset.format().extension)) {
+            throw new IOException("A textura precisa ser uma imagem PNG ou JPEG.");
+        }
         Path directory = vault(true);
         Path target = directory.resolve(asset.id() + SUFFIX);
         synchronized (PUBLISH_LOCK) {

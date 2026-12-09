@@ -32,24 +32,28 @@ func _direct() -> void:
 	if not graph.update_object(camera_id, {"active": false, "visible": true}):
 		return _fail("The graph must represent a visible but inactive camera.")
 	var inactive: Dictionary = graph.snapshot()
-	if not graph.update_object(camera_id, {"active": true}):
+	if not graph.update_object(camera_id, {"active": true, "camera_preview": true}):
 		return _fail("Activating a placed camera was refused.")
 	var active: Dictionary = graph.snapshot()
 	if not graph.update_object(camera_id, {"visible": false}):
 		return _fail("Hiding an active camera was refused.")
 	var hidden: Dictionary = graph.snapshot()
-	for variant: Dictionary in [legacy, inactive, active, hidden]:
+	var legacy_active := active.duplicate(true)
+	legacy_active.objects[2].erase("camera_preview")
+	var legacy_inactive := inactive.duplicate(true)
+	legacy_inactive.objects[2].erase("camera_preview")
+	for variant: Dictionary in [legacy, inactive, active, hidden, legacy_active, legacy_inactive]:
 		var runtime := Play.new()
 		if not runtime.configure(variant):
 			return _fail("The camera variant was rejected: " + runtime.last_error)
 		root.add_child(runtime)
-		if not await _assert_runtime(runtime, variant == active, "direct"):
+		if not await _assert_runtime(runtime, variant == active or variant == legacy_active, "direct"):
 			return
 		runtime.free()
 	var actorless := Graph.new()
 	var only_camera := actorless.add_object_at("camera", POSITION)
 	if only_camera <= 0 or not actorless.set_transform(only_camera, POSITION, ROTATION_DEGREES, Vector3.ONE) \
-			or not actorless.update_object(only_camera, {"active": true}):
+			or not actorless.update_object(only_camera, {"active": true, "camera_preview": true}):
 		return _fail("Could not author a camera in a scene with no Character.")
 	var camera_only := Play.new()
 	if not camera_only.configure(actorless.snapshot()):

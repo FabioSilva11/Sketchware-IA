@@ -40,6 +40,17 @@ public final class Game3DFloatingBlocksSmoke {
                 new Game3DFloatingBlocksCodec.Island(3, 4, 2,
                         List.of(block(2, "number", List.of("7"), NONE, NONE))))),
                 "an island cannot reference another island");
+        var draftSwitches = List.of(new Game3DFloatingBlocksCodec.Island(8, 8, 4, List.of(
+                block(4, "switch_scene", List.of(""), 5, NONE),
+                block(5, "switch_scene", List.of("123"), NONE, NONE))));
+        expect(Game3DFloatingBlocksCodec.decode(Game3DFloatingBlocksCodec.encode(draftSwitches)).equals(draftSwitches),
+                "detached scene blocks retain blank and numeric choice");
+        expect(Game3DBlockAstCodec.sceneTargetIds(Game3DBlockAstCodec.encode(
+                new Game3DBlockAstCodec.Workspace(Map.of(), draftSwitches.get(0).blocks()))).isEmpty(),
+                "detached scene blocks create no collection dependency");
+        reject(() -> Game3DFloatingBlocksCodec.encode(List.of(
+                new Game3DFloatingBlocksCodec.Island(3, 3, 1, List.of(block(1, "switch_scene", List.of("@2"), NONE, NONE))))),
+                "scene choice is not a reporter socket");
         var oldProgram = com.google.gson.JsonParser.parseString(
                 "{\"start\":[{\"op\":\"set_var\",\"args\":[\"x\",{\"op\":\"number\",\"args\":[2]}]}],\"update\":[]}").getAsJsonObject();
         var editedProgram = oldProgram.deepCopy();

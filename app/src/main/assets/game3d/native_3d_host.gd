@@ -2,10 +2,14 @@ extends Node3D
 ## Android embedding adapter. All editors, panels and menus are native Android views.
 const View = preload("native_3d_viewport.tscn")
 const Play = preload("scene_playtest.gd")
+const SceneRunner = preload("game_scene_runner.gd")
+const Collection = preload("scene_collection.gd")
+const Graph = preload("scene_graph.gd")
 const BRIDGE := "Sketchware3DViewport"
 const PLAYTEST_BRIDGE := "Sketchware3DPlaytest"
 var viewport: Node3D
 var active_game: Node3D
+var _immersive_runner: Node
 var native: Object
 var _document := {}
 var _selected := 0
@@ -19,7 +23,13 @@ func _ready() -> void:
 	_previous_idle_mode = OS.low_processor_usage_mode
 	if Engine.has_singleton(PLAYTEST_BRIDGE):
 		var playtest := Engine.get_singleton(PLAYTEST_BRIDGE)
-		if not _start_immersive(playtest.scene_json(), _read_native_model.bind(playtest), _read_native_image.bind(playtest), _read_native_character.bind(playtest)):
+		var source: String = playtest.collection_json()
+		var selected_id := 0
+		if source.is_empty():
+			source = playtest.scene_json()
+		else:
+			selected_id = int(playtest.preview_scene_id())
+		if not _start_immersive(source, _read_native_model.bind(playtest), _read_native_image.bind(playtest), _read_native_character.bind(playtest), selected_id):
 			playtest.playtest_failed()
 		return
 	OS.low_processor_usage_mode = true
@@ -32,6 +42,7 @@ func _ready() -> void:
 	if Engine.has_singleton(BRIDGE):
 		native = Engine.get_singleton(BRIDGE)
 		viewport.set_asset_resolver(_read_native_model.bind(native))
+		viewport.set_surface_texture_source(_read_native_image.bind(native))
 		viewport.set_character_model_source(_read_native_character.bind(native))
 		native.connect("document_changed", _document_changed)
 		native.connect("viewport_command", _command)
@@ -61,11 +72,25 @@ func _read_native_character(id: String, source: Object) -> PackedByteArray:
 	return value if value is PackedByteArray else PackedByteArray()
 
 func _start_immersive(source: String, resolver: Callable = Callable(), image_source: Callable = Callable(),
-                      character_model_source: Callable = Callable()) -> bool:
-	if active_game != null:
+                      character_model_source: Callable = Callable(), selected_id: int = 0) -> bool:
+	if active_game != null or source.length() > Collection.FILE_LIMIT or source.to_utf8_buffer().size() > Collection.FILE_LIMIT:
 		return false
 	var parser := JSON.new()
 	if parser.parse(source) != OK or not parser.data is Dictionary:
+		return false
+	if parser.data.get("format") == Collection.FORMAT:
+		var runner := SceneRunner.new()
+		add_child(runner)
+		if not runner.open_project(parser.data, resolver, image_source, character_model_source, selected_id):
+			push_warning(runner.last_error)
+			runner.free()
+			return false
+		_immersive_runner = runner
+		active_game = runner.runtime
+		runner.scene_changed.connect(_immersive_scene_changed)
+		OS.low_processor_usage_mode = false
+		return true
+	if selected_id != 0 or source.to_utf8_buffer().size() > Graph.MAX_JSON_BYTES:
 		return false
 	var game := Play.new()
 	if not game.configure(parser.data, null, resolver, image_source, character_model_source):
@@ -76,6 +101,9 @@ func _start_immersive(source: String, resolver: Callable = Callable(), image_sou
 	active_game = game
 	add_child(game)
 	return true
+
+func _immersive_scene_changed(_id: int, _label: String) -> void:
+	active_game = _immersive_runner.runtime
 
 func _exit_tree() -> void:
 	OS.low_processor_usage_mode = _previous_idle_mode

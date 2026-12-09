@@ -89,6 +89,77 @@ public final class GodotSceneGraphValidatorTest {
     }
 
     @Test
+    public void acceptsSeveralRootLeafCamerasWithOneExplicitStartup() throws Exception {
+        parse(scene(4, camera(1, 0, "true") + "," + camera(2, 0, "false") + "," + node(3, 0)));
+        parse(scene(3, camera(1, 0, null) + "," + camera(2, 0, null)));
+        parse(scene(3, camera(1, 0, null).replace("\"active\":false", "\"active\":true")
+                + "," + camera(2, 0, "true")));
+        invalid(scene(3, camera(1, 0, "true") + "," + camera(2, 0, "true")));
+        invalid(scene(2, camera(1, 0, "1")));
+        invalid(scene(2, node(1, 0).replace("{", "{\"camera_preview\":true,")));
+        invalid(scene(3, node(1, 0) + "," + camera(2, 1, null)));
+        invalid(scene(3, camera(1, 0, null) + "," + node(2, 1)));
+    }
+
+    @Test
+    public void cameraBlocksRoundTripAndRejectWrongObjectKindsAndUnresolvedIds() throws Exception {
+        String base = scene(5, camera(1, 0, null) + "," + camera(2, 0, "false") + "," + node(3, 0)
+                + "," + node(4, 0).replace("group", "hud_button")
+                    .replace("[0.01,2,4]", "[1,1,1]").replace("[1.5,0,-2]", "[0,0,0]")
+                    .replace("[45,-90,0]", "[0,0,0]"));
+        String program = """
+            {"start":[{"op":"set_active_camera","args":[1]},
+              {"op":"repeat","args":[{"op":"number","args":[1]}],
+                "body":[{"op":"set_camera_target","args":[2,3]}]}],
+              "update":[{"op":"clear_camera_target","args":[2]}]}
+            """;
+        var encoded = parse(withProgram(base, program)).getAsJsonObject("program");
+        assertEquals(encoded, Game3DBlockAstCodec.encode(Game3DBlockAstCodec.decode(encoded)));
+        invalid(withProgram(base, program.replace("[2,3]", "[3,2]")));
+        invalid(withProgram(base, program.replace("[2,3]", "[2,4]")));
+        invalid(withProgram(base, program.replace("[2,3]", "[2,2]")));
+        invalid(withProgram(base, program.replace("[2,3]", "[2,5]")));
+        invalid(withProgram(base, program.replace("[2,3]", "[2,\"3\"]")));
+        invalid(withProgram(base, program.replace("[2,3]", "[2,{\"op\":\"number\",\"args\":[3]}]")));
+        invalid(withProgram(base, program.replace("clear_camera_target\",\"args\":[2]", "clear_camera_target\",\"args\":[3]")));
+    }
+
+    private static String camera(int id, int parent, String preview) {
+        String camera = node(id, parent).replace("group", "camera").replace("[0.01,2,4]", "[1,1,1]");
+        return preview == null ? camera : camera.replace("{", "{\"camera_preview\":" + preview + ",");
+    }
+
+    @Test
+    public void sceneIdsDoNotRequireAnObjectWithTheSameId() throws Exception {
+        parse(withProgram(scene(1, ""), """
+            {"trigger_exit":[{"op":"switch_scene","args":[3]}]}
+            """));
+    }
+
+    @Test
+    public void terrainRequiresSupportedSurfaceAndExactlyNineBoundedNumericHeights() throws Exception {
+        String node = node(2, 1).replace("\"group\"", "\"terrain\"");
+        String data = "{\"surface\":\"grass\",\"heights\":[-4,0,0.25,0,1,0,0,0,8]}";
+        String terrain = node.replace("{", "{\"terrain\":" + data + ",");
+        String parent = node(1, 0) + ",";
+        parse(scene(3, parent + terrain));
+        for (String surface : new String[]{"earth", "stone"}) {
+            parse(scene(3, parent + terrain.replace("grass", surface)));
+        }
+        invalid(scene(3, parent + node));
+        invalid(scene(3, parent + terrain.replace("\"shape\":\"terrain\"", "\"shape\":\"cube\"")));
+        invalid(scene(3, parent + terrain.replace("grass", "sand")));
+        invalid(scene(3, parent + terrain.replace("\"grass\"", "1")));
+        invalid(scene(3, parent + terrain.replace("0.25,", "")));
+        invalid(scene(3, parent + terrain.replace("0.25,", "0.25,0,")));
+        for (String bad : new String[]{"null", "true", "\"1\"", "-4.01", "8.01", "1e309"}) {
+            invalid(scene(3, parent + terrain.replace("0.25", bad)));
+        }
+        invalid(scene(3, parent + terrain.replace("heights", "samples")));
+        invalid(scene(3, parent + terrain.replace("\"surface\":\"grass\"", "\"surface\":\"grass\",\"roughness\":1")));
+    }
+
+    @Test
     public void programLimitsApplyAcrossNodesAndJsonDepth() throws Exception {
         String base = scene(2, node(1, 0));
         String one = "{\"op\":\"set_var\",\"args\":[\"v\",{\"op\":\"number\",\"args\":[0]}]}";

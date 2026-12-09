@@ -45,6 +45,7 @@ var _reset_button: Button
 var _touch_id := -1
 var _mouse_steering := false
 var _authored_camera_anchor: Node3D
+var _authored_camera_enabled := false
 var _authored_joystick_enabled := false
 var _authored_joystick_layout: Dictionary = {}
 var _authored_button_enabled := false
@@ -92,17 +93,32 @@ func configure_blocks(records: Array) -> bool:
 	blocks = saved
 	return true
 
-## Authored HUD widgets report input only. Visual blocks decide how to use it.
-func configure_authored_camera(anchor: Node3D) -> void:
+## Keep the original Camera3D and apply the selected anchor pose without
+## modifying the authored transform. Zero offset retains fixed framing.
+func configure_authored_camera(anchor: Node3D, offset := Vector3.ZERO) -> void:
 	if fixture_play:
 		return
+	var was_authored := _authored_camera_enabled
 	_authored_camera_anchor = anchor
-	sync_authored_camera()
+	_authored_camera_enabled = is_instance_valid(anchor)
+	if _authored_camera_enabled:
+		sync_authored_camera(offset)
+	elif was_authored:
+		_reset_fallback_camera()
 
-func sync_authored_camera() -> void:
+func sync_authored_camera(offset := Vector3.ZERO) -> void:
 	if not fixture_play and is_instance_valid(camera) and is_instance_valid(_authored_camera_anchor):
-		camera.global_transform = _authored_camera_anchor.global_transform.orthonormalized()
+		var pose := _authored_camera_anchor.global_transform.orthonormalized()
+		pose.origin += offset
+		if pose.is_finite():
+			camera.global_transform = pose
 
+func _reset_fallback_camera() -> void:
+	var focus := player.position if is_instance_valid(player) else Vector3.ZERO
+	camera.position = focus + CAMERA_OFFSET
+	camera.look_at(focus + LIFT)
+
+## Authored HUD widgets report input only. Visual blocks decide how to use it.
 func configure_authored_hud(joystick: bool, button: bool, button_name: String = "Ação") -> void:
 	if fixture_play:
 		return
@@ -171,9 +187,7 @@ func restart() -> void:
 	if is_instance_valid(_authored_camera_anchor):
 		sync_authored_camera()
 	else:
-		var focus := player.position if is_instance_valid(player) else Vector3.ZERO
-		camera.position = focus + CAMERA_OFFSET
-		camera.look_at(focus + LIFT)
+		_reset_fallback_camera()
 	coins_changed.emit(coins)
 	_set_status("Pegue a moeda e atravesse o portal." if fixture_play else ("Encontre a chegada." if playtest_has_goal else "Prévia da sua cena."))
 	restarted.emit()

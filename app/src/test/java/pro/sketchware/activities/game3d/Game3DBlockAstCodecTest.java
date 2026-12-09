@@ -13,6 +13,33 @@ import static pro.sketchware.activities.game3d.Game3DBlockAstCodec.*;
 
 public class Game3DBlockAstCodecTest {
     @Test
+    public void roundTripsLiteralSceneIdsInNestedEventStacks() {
+        var program = json("""
+            {"button_press":[{"op":"switch_scene","args":[12]}],
+             "trigger_enter":[{"op":"if","args":[{"op":"boolean","args":[true]}],
+               "body":[{"op":"switch_scene","args":[2147483647]}],
+               "else":[{"op":"switch_scene","args":[12]}]}]}
+            """);
+        assertEquals(program, encode(decode(program)));
+        assertEquals(java.util.Set.of(12, Integer.MAX_VALUE), sceneTargetIds(program));
+        assertEquals(java.util.Set.of(), sceneTargetIds(new JsonObject()));
+        for (String event : List.of("start", "update")) {
+            invalidAst("{\"" + event + "\":[{\"op\":\"repeat\",\"args\":[{\"op\":\"number\",\"args\":[1]}],"
+                    + "\"body\":[{\"op\":\"switch_scene\",\"args\":[12]}]}]}");
+        }
+        for (String bad : List.of("0", "-1", "2147483648", "12.25", "\"12\"", "null", "{}",
+                "{\"op\":\"number\",\"args\":[12]}")) {
+            invalidAst("{\"trigger_exit\":[{\"op\":\"switch_scene\",\"args\":[" + bad + "]}]}");
+        }
+        for (String bad : List.of("", "@2")) {
+            var invalid = new Workspace(Map.of("button_press", 1), List.of(
+                    bean(1, "switch_scene", " ", List.of(bad), -1, -1, -1),
+                    bean(2, "number", "d", List.of("12"), -1, -1, -1)));
+            assertThrows(IllegalArgumentException.class, () -> encode(invalid));
+        }
+    }
+
+    @Test
     public void roundTripsNativeStacksReportersElseBranchesAndObjectIds() {
         var ast = json("""
             {"start":[{"op":"set_var","args":["vel",{"op":"number","args":[2]}]}],

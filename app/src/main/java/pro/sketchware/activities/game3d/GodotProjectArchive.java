@@ -54,6 +54,7 @@ final class GodotProjectArchive {
             {"game3d/workbench_play.tscn", "game3d/workbench_play.tscn"},
             {"game3d/workbench_play.gd", "game3d/workbench_play.gd"},
             {"game3d/scene_graph.gd", "game3d/scene_graph.gd"},
+            {"game3d/terrain_mesh.gd", "game3d/terrain_mesh.gd"},
             {"game3d/editor_scene_storage.gd", "game3d/editor_scene_storage.gd"},
             {"game3d/scene_model.gd", "game3d/scene_model.gd"},
             {"game3d/scene_playtest.gd", "game3d/scene_playtest.gd"},

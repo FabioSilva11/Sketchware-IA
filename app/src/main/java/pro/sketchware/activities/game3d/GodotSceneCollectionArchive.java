@@ -31,6 +31,7 @@ final class GodotSceneCollectionArchive {
             {"game3d/glb_character_loader.gd", "game3d/glb_character_loader.gd"},
             {"game3d/scene_collection.gd", "game3d/scene_collection.gd"},
             {"game3d/scene_graph.gd", "game3d/scene_graph.gd"},
+            {"game3d/terrain_mesh.gd", "game3d/terrain_mesh.gd"},
             {"game3d/scene_model.gd", "game3d/scene_model.gd"},
             {"game3d/scene_playtest.gd", "game3d/scene_playtest.gd"},
             {"game3d/scene_hud_overlay.gd", "game3d/scene_hud_overlay.gd"},
@@ -132,7 +133,8 @@ final class GodotSceneCollectionArchive {
     static void requirePortable(JsonObject document) throws UnsupportedModelException, GodotProjectArchive.InvalidSceneException {
         for (JsonElement value : document.getAsJsonArray("objects")) {
             var object = value.getAsJsonObject();
-            if (object.has("character_visual") || "hud_image".equals(object.get("shape").getAsString())) {
+            if (object.has("character_visual") || object.has("surface_texture")
+                    || "hud_image".equals(object.get("shape").getAsString())) {
                 throw new GodotProjectArchive.InvalidSceneException();
             }
             if ("model".equals(object.get("shape").getAsString()) || object.has("asset_id")) {

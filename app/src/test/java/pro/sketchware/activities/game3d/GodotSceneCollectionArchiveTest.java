@@ -41,6 +41,7 @@ public class GodotSceneCollectionArchiveTest {
                     "game3d/glb_static_model_loader.gd", "game3d/glb_character_loader.gd", "game3d/scene_hud_overlay.gd",
                     "game3d/scene_collection.gd", "game3d/scene_graph.gd", "game3d/scene_model.gd",
                     "game3d/scene_playtest.gd", "game3d/scene_block_program.gd", "game3d/editor_scene_renderer.gd",
+                    "game3d/terrain_mesh.gd",
                     "game3d/demo_3d.tscn", "game3d/demo_3d.gd", "Godot-LICENSE.txt", "Godot-COPYRIGHT.txt"), entries);
             try (var input = zip.getInputStream(zip.getEntry(GodotSceneCollectionArchive.COLLECTION_ENTRY))) {
                 var bundled = JsonParser.parseString(new String(input.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();

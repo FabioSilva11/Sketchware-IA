@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.IntPredicate;
 
 /** Native project collection. Its persisted schema is defined by Godot scene_collection.gd. */
 public final class Game3DSceneCollection {
@@ -99,7 +100,7 @@ public final class Game3DSceneCollection {
 
     public boolean replaceScene(int id, JsonObject document) {
         JsonObject scene = find(id);
-        if (scene == null || !validDocument(document)) return false;
+        if (scene == null || !validDocument(document) || !allowsSceneTargets(id, document.getAsJsonObject("program"))) return false;
         scene.add("document", document.deepCopy());
         return true;
     }
@@ -113,9 +114,31 @@ public final class Game3DSceneCollection {
     public boolean deleteScene(int id) {
         int index = indexOf(id);
         JsonArray scenes = scenes();
-        if (index < 0 || scenes.size() <= 1) return false;
+        if (index < 0 || scenes.size() <= 1 || hasInboundSceneReferences(id)) return false;
         scenes.remove(index);
         if (initialId() == id) state.addProperty("initial_id", scenes.get(0).getAsJsonObject().get("id").getAsInt());
+        return true;
+    }
+
+    boolean allowsSceneTargets(int origin, JsonObject program) {
+        return find(origin) != null && validSceneTargets(origin, program, id -> find(id) != null);
+    }
+
+    boolean hasInboundSceneReferences(int destination) {
+        for (JsonElement item : scenes()) {
+            JsonObject scene = item.getAsJsonObject();
+            if (scene.get("id").getAsInt() == destination) continue;
+            var program = scene.getAsJsonObject("document").getAsJsonObject("program");
+            if (program != null && Game3DBlockAstCodec.sceneTargetIds(program).contains(destination)) return true;
+        }
+        return false;
+    }
+
+    private static boolean validSceneTargets(int origin, JsonObject program, IntPredicate exists) {
+        if (program == null) return true;
+        for (int destination : Game3DBlockAstCodec.sceneTargetIds(program)) {
+            if (destination == origin || !exists.test(destination)) return false;
+        }
         return true;
     }
 
@@ -144,6 +167,11 @@ public final class Game3DSceneCollection {
                 scenes.add(scene(id, name, doc.deepCopy()));
             }
             if (!ids.contains(initial)) return false;
+            for (JsonElement entry : scenes) {
+                JsonObject scene = entry.getAsJsonObject();
+                if (!validSceneTargets(scene.get("id").getAsInt(),
+                        scene.getAsJsonObject("document").getAsJsonObject("program"), ids::contains)) return false;
+            }
             state = envelope(nextId, initial, scenes);
             return true;
         } catch (RuntimeException malformed) {

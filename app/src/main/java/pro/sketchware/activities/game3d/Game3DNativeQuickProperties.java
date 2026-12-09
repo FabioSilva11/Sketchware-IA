@@ -36,13 +36,14 @@ import pro.sketchware.R;
 
 /** The same XML property rail as the 2D editor, bound only to a 3D document. */
 final class Game3DNativeQuickProperties {
-    enum Field { NAME, POSITION, POSITION_AND_SIZE, TRANSFORM, ROTATION, SCALE, STATE, COMPONENT, BOX_COLLIDER, CAMERA_PREVIEW, POINT_LIGHT, SPAWN_LINK, CHARACTER_APPEARANCE, PHYSICS_BOX, WORLD_TEXT, PARTICLES, HUD_TEXT, HUD_BAR, HUD_IMAGE }
+    enum Field { NAME, POSITION, POSITION_AND_SIZE, TRANSFORM, ROTATION, SCALE, STATE, COMPONENT, BOX_COLLIDER, CAMERA_PREVIEW, POINT_LIGHT, SPAWN_LINK, CHARACTER_APPEARANCE, PHYSICS_BOX, WORLD_TEXT, TERRAIN, SURFACE_TEXTURE, PARTICLES, HUD_TEXT, HUD_BAR, HUD_IMAGE }
 
     interface Callbacks {
         List<JsonObject> objects();
         /** Zero denotes the scene, i.e. no selected object. */
         void selectObject(int id);
         String sceneTitle();
+        int cameraPreviewId();
         void inspect(int id, Field field);
         void focusObject(int id);
 
@@ -245,6 +246,17 @@ final class Game3DNativeQuickProperties {
                     emitter.get("amount").getAsInt() + " · " + (emitter.get("loop").getAsBoolean() ? "Contínua" : "Única"),
                     () -> callbacks.inspect(id, Field.PARTICLES));
         }
+        if (Game3DNativeDocument.isTerrain(object)) {
+            String surface = object.getAsJsonObject("terrain").get("surface").getAsString();
+            card(R.drawable.ic_mtrl_map, context.getString(R.string.game_3d_terrain_relief),
+                    context.getString(surfaceLabel(surface)), () -> callbacks.inspect(id, Field.TERRAIN));
+        }
+        if (Game3DNativeDocument.supportsSurfaceTexture(propertyText(object, "shape", ""))) {
+            card(R.drawable.ic_mtrl_preview, context.getString(R.string.game_3d_surface_texture),
+                    context.getString(object.has("surface_texture")
+                            ? R.string.game_3d_surface_texture_custom : R.string.game_3d_surface_texture_default),
+                    () -> callbacks.inspect(id, Field.SURFACE_TEXTURE));
+        }
         if (Game3DNativeDocument.isWorldText(object)) {
             card(R.drawable.ic_mtrl_formattext, "Texto", propertyText(object, "world_text", ""),
                     () -> callbacks.inspect(id, Field.WORLD_TEXT));
@@ -290,10 +302,12 @@ final class Game3DNativeQuickProperties {
             return;
         }
         if (Game3DNativeDocument.isCamera(object)) {
-            boolean active = object.get("active").getAsBoolean();
+            boolean startup = callbacks.cameraPreviewId() == id;
             boolean visible = object.get("visible").getAsBoolean();
+            boolean available = visible
+                    && (!object.has("camera_preview") || object.get("active").getAsBoolean());
             card(R.drawable.ic_mtrl_camera, "Usar na prévia",
-                    !active ? "Desativada" : visible ? "Ativa" : "Ativa • oculta",
+                    !startup ? "Não selecionada" : available ? "Câmera inicial" : "Câmera inicial • indisponível",
                     () -> callbacks.inspect(id, Field.CAMERA_PREVIEW));
             card(R.drawable.ic_mtrl_devices, "Posição", position, () -> callbacks.inspect(id, Field.POSITION));
             card(R.drawable.ic_mtrl_rotate, "Rotação", rotation, () -> callbacks.inspect(id, Field.ROTATION));
@@ -349,6 +363,14 @@ final class Game3DNativeQuickProperties {
                 if (callbacks.canDuplicate(id)) callbacks.duplicate(id);
             });
         }
+    }
+
+    @androidx.annotation.StringRes static int surfaceLabel(String surface) {
+        return switch (surface) {
+            case "earth" -> R.string.game_3d_terrain_earth;
+            case "stone" -> R.string.game_3d_terrain_stone;
+            default -> R.string.game_3d_terrain_grass;
+        };
     }
 
     private void event(int id, String key, @DrawableRes int icon, String title) {

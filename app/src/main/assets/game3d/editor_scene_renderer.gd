@@ -7,6 +7,10 @@ const HANDLE_LENGTH := 1.1
 const ModelLoader = preload("glb_static_model_loader.gd")
 const CharacterLoader = preload("glb_character_loader.gd")
 const Graph = preload("scene_graph.gd")
+const TerrainMesh = preload("terrain_mesh.gd")
+const ImageAssets = preload("scene_hud_overlay.gd")
+const MAX_SURFACE_IMAGES := 64
+const SURFACE_PIXEL_BUDGET := 8 * 1024 * 1024
 const MAX_VISIBLE_MODELS := 24
 const MAX_DISTINCT_MODELS := 8
 const MAX_MODEL_SOURCE_BYTES := 24 * 1024 * 1024
@@ -42,7 +46,16 @@ var _selection_mesh: MeshInstance3D
 var _nodes: Dictionary = {}
 var _pickable: Dictionary = {}
 var _meshes: Dictionary = {}
+var _surface_meshes: Dictionary = {}
+var _surface_materials: Dictionary = {}
+var _surface_textures: Dictionary = {}
+var _surface_tex_cache: Dictionary = {}
+var _surface_tex_errors: Dictionary = {}
+var _surface_rejected: Dictionary = {}
+var _surface_left := SURFACE_PIXEL_BUDGET
+var _surface_source: Callable
 var _pick_regions: Dictionary = {}
+var _pick_triangles: Dictionary = {}
 var _local_bounds: Dictionary = {}
 var _model_errors: Dictionary = {}
 var _asset_resolver: Callable
@@ -60,6 +73,18 @@ var _model_count := 0
 func set_asset_resolver(resolver: Callable) -> void:
 	_asset_resolver = resolver
 	_model_loader.clear_cache()
+
+## Editor reads a project-scoped digest and a fixed image format.
+func set_surface_texture_source(source: Callable) -> void:
+	_surface_source = source
+	_surface_tex_cache.clear()
+
+## Preview/export already validate and own decoded resources before rendering.
+func set_surface_textures(textures: Dictionary) -> void:
+	_surface_textures = textures
+
+func surface_texture_load_errors() -> Dictionary:
+	return _surface_tex_errors.duplicate()
 
 ## Separate project vault; not interchangeable with the static GLB resolver.
 func set_character_model_source(source: Callable) -> void:
@@ -88,11 +113,13 @@ func rebuild(parent: Node3D, records: Array) -> void:
 		_container.free()
 	_nodes.clear()
 	_pick_regions.clear()
+	_pick_triangles.clear()
 	_local_bounds.clear()
 	_pickable.clear()
 	_model_errors.clear()
 	_model_prototypes.clear()
 	_asset_rejections.clear()
+	_prepare_surface_textures(records)
 	_model_source_bytes = 0
 	_model_count = 0
 	_selected_id = 0
@@ -200,6 +227,8 @@ func pick(camera: Camera3D, screen: Vector2) -> int:
 		var local_direction := inverse.basis * direction
 		for bounds: AABB in _pick_regions[id]:
 			var distance := _intersect_bounds(local_origin, local_direction, bounds)
+			if distance >= 0.0 and distance <= limit and _pick_triangles.has(id):
+				distance = _intersect_triangles(local_origin, local_direction, limit, _pick_triangles[id])
 			if distance < 0.0 or distance > limit:
 				continue
 			if distance < best_distance - HIT_TOLERANCE or (
@@ -214,7 +243,7 @@ func _add_children(parent: Node3D, parent_id: int, children: Dictionary, parent_
 		var id: int = record.id
 		var shape: String = record.shape
 		var hud := shape in ["hud_button", "hud_joystick"]
-		if id <= 0 or _nodes.has(id) or (not hud and shape not in ["group", "model", "camera", "point_light", "collider_box", "trigger_box", "spawn_point", "physics_box", "world_text", "particles_3d"] and not HALF_EXTENTS.has(shape)):
+		if id <= 0 or _nodes.has(id) or (not hud and shape not in ["group", "model", "camera", "point_light", "collider_box", "trigger_box", "spawn_point", "physics_box", "world_text", "particles_3d", "terrain"] and not HALF_EXTENTS.has(shape)):
 			continue
 		var node := Node3D.new()
 		node.name = "Object_%d" % id
@@ -285,6 +314,9 @@ func _add_children(parent: Node3D, parent_id: int, children: Dictionary, parent_
 			var bounds := AABB(Vector3(-width * 0.5, 0.0, 0.0), Vector3(width, height, 0.0)).grow(0.065)
 			_local_bounds[id] = bounds
 			_pick_regions[id] = [bounds]
+		elif shape == "terrain":
+			if shown:
+				_add_terrain(id, node, record)
 		elif shape == "model":
 			var loaded := shown and _add_model(id, record.get("asset_id"), node)
 			_pickable[id] = loaded and not locked
@@ -292,6 +324,8 @@ func _add_children(parent: Node3D, parent_id: int, children: Dictionary, parent_
 			var instance := MeshInstance3D.new()
 			instance.name = "Shape"
 			instance.mesh = _shape_mesh(shape)
+			if shown:
+				_apply_surface_texture(instance, record)
 			node.add_child(instance)
 			var half: Vector3 = HALF_EXTENTS[shape]
 			_local_bounds[id] = instance.mesh.get_aabb() if shape in ["ramp", "triangular_prism", "hemisphere"] else AABB(-half, half * 2.0)
@@ -300,6 +334,105 @@ func _add_children(parent: Node3D, parent_id: int, children: Dictionary, parent_
 				if _add_character_visual(node, id, record.character_visual):
 					instance.hide()
 		_add_children(node, id, children, parent_shown and node.visible, locked)
+
+func _add_terrain(id: int, anchor: Node3D, record: Dictionary) -> void:
+	var instance := MeshInstance3D.new()
+	instance.name = "Shape"
+	instance.mesh = TerrainMesh.build(record.terrain)
+	_apply_surface_texture(instance, record)
+	anchor.add_child(instance)
+	_local_bounds[id] = instance.mesh.get_aabb()
+	_pick_regions[id] = [_local_bounds[id].grow(0.0001)]
+	if _editor_markers:
+		_pick_triangles[id] = instance.mesh.get_faces()
+
+func _prepare_surface_textures(records: Array) -> void:
+	_surface_tex_errors.clear()
+	_surface_materials.clear()
+	_surface_rejected.clear()
+	_surface_left = SURFACE_PIXEL_BUDGET
+	var references := {}
+	for item: Dictionary in records:
+		if item.has("surface_texture"):
+			var binding: Dictionary = item.surface_texture
+			references[binding.asset_id + "." + binding.format] = true
+	for key: String in _surface_tex_cache.keys():
+		if not references.has(key):
+			_surface_tex_cache.erase(key)
+		else:
+			_surface_left -= int(_surface_tex_cache[key].pixels)
+
+func _surface_image(binding: Dictionary) -> Texture2D:
+	var id: String = binding.asset_id
+	if _surface_textures.has(id):
+		return _surface_textures[id]
+	var format: String = binding.format
+	var key := id + "." + format
+	if _surface_tex_cache.has(key):
+		return _surface_tex_cache[key].texture
+	if _surface_rejected.has(key):
+		return null
+	var data: Variant
+	if _surface_source.is_valid() and _surface_left > 0 and _surface_tex_cache.size() + _surface_rejected.size() < MAX_SURFACE_IMAGES:
+		data = _surface_source.call(id, format)
+	var decoded: Image
+	if data is PackedByteArray:
+		decoded = ImageAssets.decode_image(data, id, format, _surface_left)
+	if decoded == null:
+		_surface_rejected[key] = true
+		return null
+	var pixels := decoded.get_width() * decoded.get_height()
+	var texture := ImageTexture.create_from_image(decoded)
+	_surface_left -= pixels
+	_surface_tex_cache[key] = {"texture": texture, "pixels": pixels}
+	return texture
+
+func _apply_surface_texture(instance: MeshInstance3D, record: Dictionary) -> void:
+	if not record.has("surface_texture"):
+		return
+	var binding: Dictionary = record.surface_texture
+	var key: String = binding.asset_id + "." + binding.format
+	if not _surface_materials.has(key):
+		var texture := _surface_image(binding)
+		if texture == null:
+			_surface_tex_errors[record.id] = "Objeto #%d: textura inválida, ausente ou acima do limite." % record.id
+			return
+		var material := StandardMaterial3D.new()
+		material.albedo_texture = texture
+		material.roughness = 0.90
+		_surface_materials[key] = material
+	if record.shape != "terrain":
+		instance.mesh = _surface_primitive(record.shape, instance.mesh)
+	instance.material_override = _surface_materials[key]
+
+## Primitive meshes ship with a UV atlas. Project each face across the whole
+## image instead of sampling only one atlas tile; geometry and scale stay intact.
+func _surface_primitive(shape: String, original: Mesh) -> ArrayMesh:
+	if _surface_meshes.has(shape):
+		return _surface_meshes[shape]
+	var arrays := original.surface_get_arrays(0)
+	var vert: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var normal: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+	var box := original.get_aabb()
+	var uvs := PackedVector2Array()
+	uvs.resize(vert.size())
+	for index in vert.size():
+		var point := (vert[index] - box.position) / box.size
+		var axis := normal[index].abs()
+		if axis.y >= axis.x and axis.y >= axis.z:
+			uvs[index] = Vector2(point.x, point.z)
+		elif axis.x >= axis.z:
+			uvs[index] = Vector2(point.z if normal[index].x > 0 else 1.0 - point.z, 1.0 - point.y)
+		else:
+			uvs[index] = Vector2(point.x if normal[index].z > 0 else 1.0 - point.x, 1.0 - point.y)
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	# Stock atlas tangents no longer correspond to these UVs. The albedo-only
+	# material does not need tangent data.
+	arrays[Mesh.ARRAY_TANGENT] = null
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	_surface_meshes[shape] = mesh
+	return mesh
 
 func _add_character_visual(anchor: Node3D, id: int, binding: Dictionary) -> bool:
 	if not _character_model_source.is_valid():
@@ -654,6 +787,20 @@ func _create_axes(directions: Array, resize: bool) -> ImmediateMesh:
 				axes.surface_add_vertex(neck + sideways * sign_value * 0.13)
 	axes.surface_end()
 	return axes
+
+## The ray parameter is in world units despite a nonuniform local transform.
+func _intersect_triangles(origin: Vector3, direction: Vector3, limit: float, faces: PackedVector3Array) -> float:
+	var direction_length_squared := direction.length_squared()
+	if direction_length_squared == 0.0:
+		return -1.0
+	var end := origin + direction * limit
+	var best := INF
+	for i in range(0, faces.size(), 3):
+		var hit: Variant = Geometry3D.segment_intersects_triangle(origin, end, faces[i], faces[i + 1], faces[i + 2])
+		if hit is Vector3:
+			var delta: Vector3 = hit - origin
+			best = minf(best, delta.dot(direction) / direction_length_squared)
+	return maxf(0.0, best) if is_finite(best) else -1.0
 
 ## Slab intersection against one node-local bounding volume.
 func _intersect_bounds(origin: Vector3, direction: Vector3, bounds: AABB) -> float:

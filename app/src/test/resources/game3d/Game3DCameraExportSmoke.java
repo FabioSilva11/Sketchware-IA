@@ -24,16 +24,17 @@ public final class Game3DCameraExportSmoke {
 
         int cameraId = doc.insert("camera", 6, 3, -4);
         check(cameraId == 3, "insert native camera");
-        check(!doc.getObject(cameraId).get("active").getAsBoolean()
-                && doc.getObject(cameraId).get("visible").getAsBoolean(), "placed camera is visible but inactive");
+        check(doc.getObject(cameraId).get("active").getAsBoolean()
+                && doc.getObject(cameraId).get("visible").getAsBoolean()
+                && doc.cameraPreviewId() == 0,
+                "placed camera is available without automatically becoming the startup camera");
         check(doc.transform(cameraId, new double[]{6, 3, -4}, new double[]{-23, 37, 8},
                 new double[]{1, 1, 1}), "precise authored camera position and rotation");
-        check(doc.insert("camera", 1, 3, 1) == 0, "no duplicate camera per scene");
         check(!doc.transform(cameraId, new double[]{6, 3, -4}, new double[]{-23, 37, 8},
                 new double[]{1, 1.1, 1}), "camera cannot scale");
         addVariant(project, 1, 2, "Câmera inativa", doc);
 
-        check(doc.updateObject(cameraId, object("{\"active\":true}")), "explicit activation");
+        check(doc.setCameraPreview(cameraId, true), "explicit startup selection");
         Game3DModelAssets.Asset model;
         try (var in = Files.newInputStream(fixture)) {
             model = new Game3DModelAssets(vault).importGlb(in, "Presença da câmera.glb");
@@ -47,6 +48,13 @@ public final class Game3DCameraExportSmoke {
         addVariant(project, 2, 3, "Câmera ativa e modelo", reopened);
         check(reopened.updateObject(cameraId, object("{\"visible\":false}")), "hide active camera");
         addVariant(project, 3, 4, "Câmera oculta", reopened);
+
+        int secondId = reopened.insert("camera", 1, 3, 1);
+        check(secondId == 5 && reopened.cameraPreviewId() == cameraId
+                && !reopened.getObject(secondId).get("camera_preview").getAsBoolean(),
+                "second camera receives its own ID without changing initial camera");
+        check(reopened.setCameraPreview(secondId, true), "change startup camera");
+        addVariant(project, 4, 5, "Duas câmeras", reopened);
 
         Path collection = output.resolve("authoring-collection.json");
         project.save(collection);

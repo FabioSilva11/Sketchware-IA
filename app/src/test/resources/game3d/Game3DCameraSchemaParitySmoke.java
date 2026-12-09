@@ -30,7 +30,27 @@ public final class Game3DCameraSchemaParitySmoke {
             s.add("program", JsonParser.parseString(
                 "{\"start\":[{\"op\":\"set_xyz\",\"args\":[1,{\"op\":\"number\",\"args\":[4]},{\"op\":\"number\",\"args\":[6]},{\"op\":\"number\",\"args\":[8]}]}]}"));
         });
-        verify(scene, "second camera", false, s -> record(s, 1).addProperty("shape", "camera"));
+        verify(scene, "two legacy cameras with one startup", true,
+                s -> record(s, 1).addProperty("shape", "camera"));
+        verify(scene, "legacy and explicit cameras with one startup", true, s -> {
+            record(s, 0).addProperty("active", true);
+            record(s, 1).addProperty("shape", "camera");
+            record(s, 1).addProperty("camera_preview", false);
+        });
+        verify(scene, "explicit startup overrides legacy startup", true, s -> {
+            record(s, 0).addProperty("active", true);
+            record(s, 1).addProperty("shape", "camera");
+            record(s, 1).addProperty("camera_preview", true);
+        });
+        verify(scene, "two competing explicit startup cameras", false, s -> {
+            record(s, 0).addProperty("camera_preview", true);
+            record(s, 1).addProperty("shape", "camera");
+            record(s, 1).addProperty("camera_preview", true);
+        });
+        verify(scene, "camera startup flag must be boolean", false,
+                s -> record(s, 0).addProperty("camera_preview", "false"));
+        verify(scene, "camera startup flag is camera-only", false,
+                s -> record(s, 1).addProperty("camera_preview", false));
         verify(scene, "camera as child", false, s -> record(s, 0).addProperty("parent_id", 2));
         verify(scene, "camera as parent", false, s -> record(s, 1).addProperty("parent_id", 1));
         verify(scene, "camera scaling", false, s -> put(s, 0, "scale", "[1,1.01,1]"));

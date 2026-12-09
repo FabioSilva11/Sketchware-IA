@@ -1,6 +1,7 @@
 extends RefCounted
 ## Atomic project envelope for scene documents. A scene-scoped object ID is not a global ID.
 const Graph = preload("scene_graph.gd")
+const BlockProgram = preload("scene_block_program.gd")
 const FORMAT := "sketchware-scene-collection"
 const VERSION := 1
 const MAX_SCENES := 32
@@ -53,7 +54,7 @@ func replace_scene(id: int, document: Dictionary) -> bool:
 	if index < 0:
 		return false
 	var validated := _validated_graph(document)
-	if validated.is_empty():
+	if validated.is_empty() or not _valid_scene_destinations(validated, id, _scene_ids()):
 		return false
 	_current.scenes[index].document = validated
 	return true
@@ -68,6 +69,9 @@ func delete_scene(id: int) -> bool:
 	var index := _find(id)
 	if index < 0 or _current.scenes.size() <= 1:
 		return false
+	for scene: Dictionary in _current.scenes:
+		if scene.id != id and BlockProgram.scene_destinations(scene.document.get("program", {})).has(id):
+			return false
 	_current.scenes.remove_at(index)
 	if _current.initial_id == id:
 		_current.initial_id = _current.scenes[0].id
@@ -103,6 +107,9 @@ func load_snapshot(value: Variant) -> bool:
 		accepted.append({"id":int(id),"name":label,"document":doc})
 	if not ids.has(int(initial)):
 		return false
+	for scene: Dictionary in accepted:
+		if not _valid_scene_destinations(scene.document, scene.id, ids):
+			return false
 	_current = {"format":FORMAT, "version":VERSION, "next_id":int(next), "initial_id":int(initial), "scenes":accepted}
 	return true
 
@@ -154,6 +161,18 @@ func _append(requested: String, document: Dictionary) -> int:
 	if _current.initial_id == 0:
 		_current.initial_id = id
 	return id
+
+func _scene_ids() -> Dictionary:
+	var ids := {}
+	for scene: Dictionary in _current.scenes:
+		ids[scene.id] = true
+	return ids
+
+func _valid_scene_destinations(document: Dictionary, owner_id: int, ids: Dictionary) -> bool:
+	for id: int in BlockProgram.scene_destinations(document.get("program", {})):
+		if id == owner_id or not ids.has(id):
+			return false
+	return true
 
 func _find(id: int) -> int:
 	for i in range(_current.scenes.size()):

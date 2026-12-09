@@ -5,6 +5,7 @@ extends RefCounted
 ## A successful configure() starts a new session; declared numeric vars start at zero.
 
 const EVENTS := ["start", "update", "button_press", "trigger_enter", "trigger_exit"]
+const SCENE_SWITCH_EVENTS := ["button_press", "trigger_enter", "trigger_exit"]
 const MAX_ID := 2147483647
 const MAX_DEPTH := 16
 const MAX_AST_NODES := 384
@@ -14,6 +15,7 @@ const MAX_NUMBER := 1000000.0
 const MAX_POSITION := 1000.0
 const MAX_VELOCITY := 1000.0
 const VELOCITY_AXES := {"get_velocity_x": 0, "get_velocity_y": 1, "get_velocity_z": 2}
+const CAMERA_COMMANDS := ["set_active_camera", "set_camera_target", "clear_camera_target"]
 const INPUT_REPORTERS := ["joystick_x", "joystick_y", "button_pressed"]
 const EXPR_TYPES := {
 	"number": "number", "get_x": "number", "get_y": "number", "get_z": "number",
@@ -38,6 +40,8 @@ var _hud_targets: Dictionary = {}
 var _last_hud_text_updates: Dictionary = {}
 var _last_hud_bar_updates: Dictionary = {}
 var _last_animation_action: Array = []
+var _last_camera_actions: Array = []
+var _last_scene_destination := 0
 var _animation_clips: PackedStringArray = []
 
 ## Program contains arrays at start/update/button_press (omitted events are no-ops).
@@ -68,6 +72,8 @@ func configure(program: Dictionary, resolve: Callable, control_target: int = 0, 
 	_hud_targets = hud_targets.duplicate()
 	_animation_clips = animation_clips.duplicate()
 	_last_animation_action.clear()
+	_last_camera_actions.clear()
+	_last_scene_destination = 0
 	_last_hud_text_updates.clear()
 	_last_hud_bar_updates.clear()
 	_program = _canonical_copy(program)
@@ -110,6 +116,9 @@ func _canonical_copy(program: Dictionary) -> Dictionary:
 func _canonicalize_block(block: Dictionary) -> void:
 	if block.op in ["set_xyz", "move_xyz", "get_x", "get_y", "get_z", "bind_joystick", "bind_jump", "set_velocity", "is_grounded", "set_hud_text", "set_hud_bar", "play_character_animation", "stop_character_animation"] or block.op in VELOCITY_AXES or block.op in INPUT_REPORTERS:
 		block.args[0] = int(block.args[0])
+	elif block.op in CAMERA_COMMANDS or block.op == "switch_scene":
+		for i: int in range(block.args.size()):
+			block.args[i] = int(block.args[i])
 	elif block.op == "number":
 		block.args[0] = float(block.args[0])
 	for argument: Variant in block.args:
@@ -127,8 +136,9 @@ func _analyze(program: Variant) -> Dictionary:
 		if not event is String or event not in EVENTS:
 			_reject("Evento de blocos desconhecido.")
 			return {}
-	var validation := {"count": 0, "vars": {}, "reads": {}, "ids": {}, "object_ids": {}, "physics_ids": {}, "hud_ids": {}}
+	var validation := {"event": "", "count": 0, "vars": {}, "reads": {}, "ids": {}, "object_ids": {}, "physics_ids": {}, "hud_ids": {}}
 	for event: String in EVENTS:
+		validation.event = event
 		if not _validate_body(program.get(event, []), 1, validation):
 			return {}
 	for name: String in validation.reads:
@@ -152,6 +162,27 @@ func hud_bar_updates() -> Dictionary:
 func animation_action() -> Array:
 	return _last_animation_action.duplicate()
 
+func camera_actions() -> Array:
+	return _last_camera_actions.duplicate(true)
+
+func scene_destination() -> int:
+	return _last_scene_destination
+
+## Collect scene references from a program already canonicalized by the graph.
+static func scene_destinations(program: Dictionary) -> Dictionary:
+	var destinations := {}
+	for commands: Array in program.values():
+		_collect_scene_destinations(commands, destinations)
+	return destinations
+
+static func _collect_scene_destinations(commands: Array, destinations: Dictionary) -> void:
+	for block: Dictionary in commands:
+		if block.op == "switch_scene":
+			destinations[block.args[0]] = true
+		for branch: String in ["body", "else"]:
+			if block.has(branch):
+				_collect_scene_destinations(block[branch], destinations)
+
 ## Executes an event transaction. Reads observe earlier staged statements.
 ## Any failure (including deletion or exhausted budget) discards all staged
 ## positions, velocities, HUD edits and variables from the event.
@@ -160,13 +191,15 @@ func run_event(event: String, instruction_budget: int = MAX_INSTRUCTIONS) -> boo
 	_last_hud_text_updates.clear()
 	_last_hud_bar_updates.clear()
 	_last_animation_action.clear()
+	_last_camera_actions.clear()
+	_last_scene_destination = 0
 	if not _initialized or not _resolve.is_valid() or event not in EVENTS:
 		return _reject("Evento de blocos ou sessão inválidos.")
 	if instruction_budget < 1 or instruction_budget > MAX_INSTRUCTIONS:
 		return _reject("Limite de instruções inválido.")
 	var tx := {
 		"remaining": instruction_budget, "vars": _variables.duplicate(),
-		"nodes": {}, "ids_by_instance": {}, "positions": {}, "velocities": {}, "hud_text": {}, "hud_bar": {}, "animation": [], "inputs": {}, "links": _control_links.duplicate(),
+		"nodes": {}, "ids_by_instance": {}, "positions": {}, "velocities": {}, "hud_text": {}, "hud_bar": {}, "animation": [], "camera": [], "destination": 0, "inputs": {}, "links": _control_links.duplicate(),
 	}
 	if not _execute(_program.get(event, []), tx):
 		return false
@@ -182,6 +215,8 @@ func run_event(event: String, instruction_budget: int = MAX_INSTRUCTIONS) -> boo
 	_last_hud_text_updates = tx.hud_text
 	_last_hud_bar_updates = tx.hud_bar
 	_last_animation_action = tx.animation
+	_last_camera_actions = tx.camera
+	_last_scene_destination = tx.destination
 	_variables = tx.vars
 	_control_links = tx.links
 	return true
@@ -215,6 +250,14 @@ func _validate_statement(node: Variant, depth: int, state: Dictionary) -> bool:
 	var op: String = node.op
 	var args: Array = node.args
 	match op:
+		"switch_scene":
+			return (node.size() == 2 and args.size() == 1 and _is_stable_id(args[0])
+				and state.event in SCENE_SWITCH_EVENTS) or _reject("Escolha outra cena no toque do Botão HUD ou no evento de um Gatilho.")
+		"set_active_camera", "clear_camera_target":
+			return (node.size() == 2 and args.size() == 1 and _validate_id(args[0], state, true)) or _reject("Escolha uma Câmera desta cena.")
+		"set_camera_target":
+			return (node.size() == 2 and args.size() == 2 and _validate_id(args[0], state, true)
+				and _validate_id(args[1], state, true) and int(args[0]) != int(args[1])) or _reject("Escolha uma Câmera e outro objeto para seguir.")
 		"bind_joystick", "bind_jump":
 			return (node.size() == 2 and args.size() == 1 and _validate_id(args[0], state)) or _reject("Escolha o Personagem para o controle.")
 		"set_xyz", "move_xyz", "set_velocity":
@@ -293,8 +336,11 @@ func _validate_expression(node: Variant, expected: String, depth: int, state: Di
 			return _validate_expression(args[0], "number", depth + 1, state) and _validate_expression(args[1], "number", depth + 1, state)
 	return _reject("Expressão de bloco desconhecida.")
 
+func _is_stable_id(value: Variant) -> bool:
+	return (value is int or value is float) and is_finite(float(value)) and value >= 1 and value <= MAX_ID and float(value) == floorf(float(value))
+
 func _validate_id(value: Variant, state: Dictionary, input: bool = false, physics: bool = false) -> bool:
-	if not (value is int or value is float) or not is_finite(float(value)) or value < 1 or value > MAX_ID or float(value) != floorf(float(value)):
+	if not _is_stable_id(value):
 		return false
 	var id := int(value)
 	state.ids[id] = true
@@ -358,6 +404,18 @@ func _execute(commands: Array, tx: Dictionary) -> bool:
 			return false
 		var args: Array = command.args
 		match command.op:
+			"switch_scene":
+				# First transition in a successfully committed event wins.
+				if tx.destination == 0:
+					tx.destination = args[0]
+			"set_active_camera", "clear_camera_target":
+				tx.camera.append(command)
+			"set_camera_target":
+				var target: Variant = _resolve.call(int(args[1]))
+				var origin: Variant = null
+				if is_instance_valid(target) and target is Node3D and target.is_inside_tree():
+					origin = _camera_binding_origin(target, tx)
+				tx.camera.append({"op": command.op, "args": args, "origin": origin})
 			"bind_joystick", "bind_jump":
 				if _control_target == 0 or int(args[0]) != _control_target:
 					return _reject("O controle deve ser ligado ao Personagem desta cena.")
@@ -556,6 +614,20 @@ func _live_node(id: int, tx: Dictionary) -> Node3D:
 		_reject("Objeto removido durante a execução: %d." % id)
 		return null
 	return live
+
+## Block transforms stage only translation. Include this object's and every
+## translated ancestor's delta in world space, without mutating a live node.
+func _camera_binding_origin(target: Node3D, tx: Dictionary) -> Vector3:
+	var origin := target.global_position
+	var node := target
+	while node != null:
+		var parent: Node3D = null if node.top_level else node.get_parent_node_3d()
+		var id: int = tx.ids_by_instance.get(node.get_instance_id(), 0)
+		if tx.positions.has(id):
+			var delta: Vector3 = tx.positions[id] - node.position
+			origin += delta if parent == null else parent.global_basis * delta
+		node = parent
+	return origin
 
 func _position(id: int, tx: Dictionary) -> Variant:
 	var live := _live_node(id, tx)

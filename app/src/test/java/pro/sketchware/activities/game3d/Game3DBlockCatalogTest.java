@@ -37,7 +37,8 @@ public class Game3DBlockCatalogTest {
                 "add_source", "joystick_x", "joystick_y", "button_pressed", "set_velocity",
                 "get_velocity_x", "get_velocity_y", "get_velocity_z", "is_grounded", "set_hud_text", "set_hud_bar",
                 "absolute", "minimum", "maximum", "remainder", "less_or_equal", "greater_or_equal", "not_equal",
-                "play_character_animation", "stop_character_animation"), ids);
+                "play_character_animation", "stop_character_animation", "set_active_camera",
+                "set_camera_target", "clear_camera_target", "switch_scene"), ids);
         assertNull(Game3DBlockCatalog.find("setPos"));
         assertNull(Game3DBlockCatalog.find("start"));
         assertNull(Game3DBlockCatalog.find(null));
@@ -46,6 +47,34 @@ public class Game3DBlockCatalogTest {
         assertEquals(List.of("start", "update", "button_press", "trigger_enter", "trigger_exit"),
                 Game3DBlockCatalog.events().stream().map(Game3DBlockCatalog.EventDef::id).toList());
         assertNull(Game3DBlockCatalog.findEvent("repeat"));
+    }
+
+    @Test
+    public void cameraPaletteUsesEmptyLiteralSocketsWithoutAutoBinding() {
+        var camera = Game3DBlockCatalog.categories().stream()
+                .filter(category -> "camera".equals(category.id())).findFirst().orElseThrow();
+        assertEquals("Câmera", camera.title());
+        assertEquals(List.of("set_active_camera", "set_camera_target", "clear_camera_target"),
+                camera.blocks().stream().map(Game3DBlockCatalog.BlockDef::op).toList());
+        for (var block : camera.blocks()) {
+            assertEquals(" ", block.nativeType());
+            assertEquals(0, block.bodyCount());
+            boolean target = "set_camera_target".equals(block.op());
+            assertEquals(target ? List.of(OBJECT_ID, OBJECT_ID) : List.of(OBJECT_ID), block.arguments());
+            assertEquals(target ? List.of("", "") : List.of(""), block.nativeDefaults());
+        }
+    }
+
+    @Test
+    public void sceneCategoryAppearsOnlyInUserOrWorldTriggeredEvents() {
+        for (String lane : List.of("start", "update", "button_press", "trigger_enter", "trigger_exit")) {
+            assertEquals(!lane.equals("start") && !lane.equals("update"),
+                    Game3DBlockCatalog.categoriesForEvent(lane).stream().anyMatch(category -> "scene".equals(category.id())));
+        }
+        var arg = Game3DBlockCatalog.find("switch_scene").arguments().get(0);
+        assertEquals(Game3DBlockCatalog.ArgumentKind.SCENE_ID, arg);
+        assertEquals("", arg.nativeDefault());
+        assertFalse(arg.acceptsReporter(Game3DBlockCatalog.ResultKind.NUMBER));
     }
 
     @Test

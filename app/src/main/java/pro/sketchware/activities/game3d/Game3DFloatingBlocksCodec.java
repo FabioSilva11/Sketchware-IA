@@ -156,7 +156,7 @@ final class Game3DFloatingBlocksCodec {
                             depth + 1, visited, indexed);
                 } else {
                     require(kind.acceptsNativeLiteral(value)
-                            || (value.isEmpty() && (kind == ArgumentKind.OBJECT_ID || kind == ArgumentKind.BOOLEAN_EXPRESSION || kind == ArgumentKind.CLIP_NAME)));
+                            || (value.isEmpty() && (kind == ArgumentKind.OBJECT_ID || kind == ArgumentKind.SCENE_ID || kind == ArgumentKind.BOOLEAN_EXPRESSION || kind == ArgumentKind.CLIP_NAME)));
                 }
             }
             expected = ResultKind.STATEMENT;

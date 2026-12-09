@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="game_3d_terrain_relief">Relevo e superfície</string>
+    <string name="game_3d_terrain_surface">Superfície</string>
+    <string name="game_3d_terrain_grass">Grama</string>
+    <string name="game_3d_terrain_earth">Terra</string>
+    <string name="game_3d_terrain_stone">Pedra</string>
+    <string name="game_3d_terrain_heights">Altura dos 9 pontos</string>
+    <string name="game_3d_terrain_grid_help">Alturas locais. X vai da esquerda para a direita; Z vai de cima para baixo.</string>
+    <string name="game_3d_terrain_grid_point">X %1$d · Z %2$d</string>
+    <string name="game_3d_terrain_height_point">Altura no ponto X %1$d, Z %2$d</string>
+    <string name="game_3d_terrain_hill">Colina</string>
+    <string name="game_3d_terrain_valley">Vale</string>
+    <string name="game_3d_terrain_range_error">Use uma altura entre -4 e 8.</string>
+    <string name="game_3d_terrain_apply">Aplicar</string>
+    <string name="game_3d_terrain_cancel">Cancelar</string>
+    <string name="game_3d_terrain_close">Fechar</string>
+    <string name="game_3d_terrain_change_failed">Não foi possível alterar o terreno.</string>
+</resources>

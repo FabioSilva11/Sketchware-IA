@@ -65,11 +65,12 @@ import pro.sketchware.editor.BlockView;
 /** Adapts Sketchware's native logic workspace to the typed, event-connected 3D program. */
 public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     public static final String EXTRA_PROGRAM = "program", EXTRA_OBJECTS = "objects", EXTRA_EVENT = "event";
+    public static final String EXTRA_SCENES = "game3d_block_scenes";
     public static final String EXTRA_CHARACTER_ID = "character_id";
     public static final String EXTRA_DRAFT_PROJECT = "draft_project", EXTRA_DRAFT_SCENE = "draft_scene";
     public static final String EXTRA_DRAFT_BASE = "draft_base", EXTRA_DRAFT_GENERATION = "draft_generation";
     private static final String DRAFT = "3d_workbench_native_block_draft";
-    private static final int MAX_TRANSFER = 180_000, MAX_OBJECT_SUMMARY = 60_000;
+    private static final int MAX_TRANSFER = 180_000, MAX_OBJECT_SUMMARY = 60_000, MAX_SCENE_SUMMARY = 16_384;
     private static final long CHECKPOINT_DEBOUNCE_MS = 350L, CHECKPOINT_PAUSE_WAIT_MS = 150L;
     private static final int NONE = -1, MAX_EDITABLE = 384;
     private static final Gson GSON = new Gson();
@@ -80,6 +81,7 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     private final Runnable checkpointDebounce = () -> checkpointAsync(null);
     private final int[] previewPos = new int[2];
     private final Map<Integer, String> objectNames = new LinkedHashMap<>();
+    private final Map<Integer, String> sceneNames = new LinkedHashMap<>();
     private final Map<Integer, String> objectShapes = new LinkedHashMap<>();
     private final Map<Integer, String> characterAssets = new LinkedHashMap<>();
     private static final java.util.concurrent.Executor CLIP_READS = java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -136,6 +138,8 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
             originalProgram = json == null ? new JsonObject() : JsonParser.parseString(json).getAsJsonObject();
             original = Game3DBlockAstCodec.decode(originalProgram);
             readObjectNames(rawObjects);
+            readSceneNames(getIntent().getStringExtra(EXTRA_SCENES),
+                    getIntent().getIntExtra(EXTRA_DRAFT_SCENE, 0));
         } catch (RuntimeException invalid) {
             toast("Não foi possível abrir os blocos desta cena.");
             finish();
@@ -329,6 +333,29 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         }
     }
 
+    private void readSceneNames(String json, int currentScene) {
+        if (json == null) return;
+        if (json.length() > MAX_SCENE_SUMMARY) throw new IllegalArgumentException("Lista de cenas grande demais.");
+        var rows = JsonParser.parseString(json).getAsJsonArray();
+        if (rows.size() > Game3DSceneCollection.MAX_SCENES) throw new IllegalArgumentException("Lista de cenas inválida.");
+        for (var row : rows) {
+            var scene = row.getAsJsonObject();
+            var rawId = scene.get("id").getAsJsonPrimitive();
+            var rawName = scene.get("name").getAsJsonPrimitive();
+            if (!rawId.isNumber() || !Game3DBlockCatalog.ArgumentKind.SCENE_ID.acceptsNativeLiteral(rawId.getAsString())
+                    || !rawName.isString()) {
+                throw new IllegalArgumentException("Cena inválida.");
+            }
+            int id = rawId.getAsInt();
+            if (id == currentScene) continue;
+            String name = rawName.getAsString();
+            if (name.isBlank() || name.codePointCount(0, name.length()) > 64
+                    || sceneNames.putIfAbsent(id, name) != null) {
+                throw new IllegalArgumentException("Cena inválida.");
+            }
+        }
+    }
+
     private void render(Game3DBlockAstCodec.Workspace state) {
         BlockView hat = new BlockView(this, 0, event.title(), "h", "", event.id(),
                 MaterialColors.harmonizeWithPrimary(this, 0xFFE1A91A));
@@ -410,7 +437,7 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     }
 
     private void setupPalette() {
-        var catalog = Game3DBlockCatalog.categories();
+        var catalog = Game3DBlockCatalog.categoriesForEvent(event.id());
         int[] ids = new int[catalog.size()], colors = new int[catalog.size()];
         String[] names = new String[catalog.size()];
         for (int i = 0; i < catalog.size(); i++) {
@@ -424,9 +451,10 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     }
 
     private void showCategory(int index) {
-        if (index < 0 || index >= Game3DBlockCatalog.categories().size()) return;
+        var catalog = Game3DBlockCatalog.categoriesForEvent(event.id());
+        if (index < 0 || index >= catalog.size()) return;
         palette.a();
-        for (var def : Game3DBlockCatalog.categories().get(index).blocks()) {
+        for (var def : catalog.get(index).blocks()) {
             BlockView template = (BlockView) palette.addGameBlock(def.spec(), def.nativeType(), "", def.op(),
                     MaterialColors.harmonizeWithPrimary(this, def.color()));
             template.setContentDescription(spoken(def));
@@ -439,6 +467,7 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
 
     private String spoken(Game3DBlockCatalog.BlockDef def) {
         if ("add_source".equals(def.op())) return "Add Source";
+        if ("switch_scene".equals(def.op())) return "trocar para cena";
 
         return def.spec().replaceAll("%[a-z]+(?:\\.[a-zA-Z0-9]+)?", "valor");
     }
@@ -696,14 +725,28 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
             });
             return;
         }
+        if (kind == Game3DBlockCatalog.ArgumentKind.SCENE_ID) {
+            if (sceneNames.isEmpty()) {
+                toast("Crie outra cena neste projeto primeiro.");
+                return;
+            }
+            var ids = new ArrayList<>(sceneNames.keySet());
+            String[] labels = ids.stream().map(id -> sceneNames.get(id) + " (#" + id + ")").toArray(String[]::new);
+            new MaterialAlertDialogBuilder(this).setTitle("Selecionar cena")
+                    .setItems(labels, (dialog, position) ->
+                            changeLiteral(block, index, menu, Integer.toString(ids.get(position)))).show();
+            return;
+        }
         if (kind == Game3DBlockCatalog.ArgumentKind.OBJECT_ID) {
             var def = definition(block);
             if (Game3DBlockCatalog.isRetired(def.op())) {
                 toast("Bloco legado. Remova-o e componha a lógica com os blocos atuais.");
                 return;
             }
-            String shape = Game3DBlockCatalog.requiredObjectShape(def.op());
-            List<Integer> ids = objectNames.keySet().stream().filter(id -> acceptsObject(def.op(), id)).toList();
+            String shape = Game3DBlockCatalog.requiredObjectShape(def.op(), index);
+            boolean cameraTarget = "set_camera_target".equals(def.op()) && index == 1;
+            List<Integer> ids = objectNames.keySet().stream()
+                    .filter(id -> acceptsObject(def.op(), index, id)).toList();
             if (ids.isEmpty()) {
                 toast(switch (shape == null ? "" : shape) {
                     case "hud_joystick" -> "Adicione um Joystick à cena primeiro.";
@@ -711,12 +754,14 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
                     case "hud_text" -> "Adicione um Texto HUD à cena primeiro.";
                     case "hud_bar" -> "Adicione uma Barra HUD à cena primeiro.";
                     case "character" -> "Adicione um Personagem à cena primeiro.";
-                    default -> "Adicione um objeto à cena primeiro.";
+                    case "camera" -> "Adicione uma Câmera à cena primeiro.";
+                    default -> cameraTarget ? "Adicione um objeto 3D à cena para usar como alvo."
+                            : "Adicione um objeto à cena primeiro.";
                 });
                 return;
             }
             String[] labels = ids.stream().map(id -> objectNames.get(id) + " (#" + id + ")").toArray(String[]::new);
-            new MaterialAlertDialogBuilder(this).setTitle(objectSelectionLabel(shape))
+            new MaterialAlertDialogBuilder(this).setTitle(objectSelectionLabel(def.op(), index))
                     .setItems(labels, (dialog, position) ->
                     changeLiteral(block, index, menu, Integer.toString(ids.get(position)))).show();
             return;
@@ -837,16 +882,23 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     }
 
     private boolean acceptsObject(String op, int id) {
-        return objectNames.containsKey(id) && Game3DBlockCatalog.acceptsObjectShape(op, objectShapes.get(id));
+        return acceptsObject(op, 0, id);
     }
 
-    private String objectSelectionLabel(String requiredShape) {
+    private boolean acceptsObject(String op, int index, int id) {
+        return objectNames.containsKey(id) && Game3DBlockCatalog.acceptsObjectShape(op, index, objectShapes.get(id));
+    }
+
+    private String objectSelectionLabel(String op, int index) {
+        if ("set_camera_target".equals(op) && index == 1) return "Selecionar alvo 3D";
+        String requiredShape = Game3DBlockCatalog.requiredObjectShape(op, index);
         return switch (requiredShape == null ? "" : requiredShape) {
             case "hud_joystick" -> "Selecionar joystick";
             case "hud_button" -> "Selecionar botão";
             case "hud_text" -> "Selecionar Texto HUD";
             case "hud_bar" -> "Selecionar Barra HUD";
             case "character" -> "Selecionar personagem";
+            case "camera" -> "Selecionar câmera";
             default -> getString(R.string.game_3d_block_select_object);
         };
     }
@@ -854,12 +906,15 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     private void setLiteral(BlockView block, int index, BlockMenuItem menu, String value) {
         var def = definition(block);
         String display = value;
+        if (def != null && index < def.arity() && def.arguments().get(index) == Game3DBlockCatalog.ArgumentKind.SCENE_ID) {
+            display = Game3DBlockCatalog.ArgumentKind.SCENE_ID.acceptsNativeLiteral(value)
+                    ? sceneNames.getOrDefault(Integer.parseInt(value), "Cena indisponível") : "Selecionar cena";
+        }
         if (def != null && index < def.arity() && def.arguments().get(index) == Game3DBlockCatalog.ArgumentKind.OBJECT_ID) {
-            String shape = Game3DBlockCatalog.requiredObjectShape(def.op());
             if (Game3DBlockCatalog.ArgumentKind.OBJECT_ID.acceptsNativeLiteral(value)) {
                 int id = Integer.parseInt(value);
-                display = acceptsObject(def.op(), id) ? objectNames.get(id) : "Objeto indisponível";
-            } else display = objectSelectionLabel(shape);
+                display = acceptsObject(def.op(), index, id) ? objectNames.get(id) : "Objeto indisponível";
+            } else display = objectSelectionLabel(def.op(), index);
         }
         if (def != null && index < def.arity() && def.arguments().get(index) == Game3DBlockCatalog.ArgumentKind.CODE_SOURCE) {
             display = value.isBlank() ? "Editar código" : "Código definido";
@@ -943,13 +998,16 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         var workspace = snapshot();
         for (var block : workspace.blocks()) {
             var def = Game3DBlockCatalog.find("ifElse".equals(block.opCode()) ? "if" : block.opCode());
-            String requiredShape = Game3DBlockCatalog.requiredObjectShape(def.op());
             for (int i = 0; i < def.arity(); i++) {
                 var kind = def.arguments().get(i);
-                if (kind != Game3DBlockCatalog.ArgumentKind.OBJECT_ID) continue;
                 String value = block.parameters().get(i);
-                if (!kind.acceptsNativeLiteral(value) || !acceptsObject(def.op(), Integer.parseInt(value))) {
-                    throw new IllegalArgumentException(objectSelectionLabel(requiredShape) + " nesta cena.");
+                if (kind == Game3DBlockCatalog.ArgumentKind.SCENE_ID
+                        && (!kind.acceptsNativeLiteral(value) || !sceneNames.containsKey(Integer.parseInt(value)))) {
+                    throw new IllegalArgumentException("Selecione outra cena deste projeto.");
+                }
+                if (kind == Game3DBlockCatalog.ArgumentKind.OBJECT_ID
+                        && (!kind.acceptsNativeLiteral(value) || !acceptsObject(def.op(), i, Integer.parseInt(value)))) {
+                    throw new IllegalArgumentException(objectSelectionLabel(def.op(), i) + " nesta cena.");
                 }
             }
         }

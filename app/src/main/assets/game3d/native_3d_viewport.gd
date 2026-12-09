@@ -61,6 +61,9 @@ func _ready() -> void:
 func set_asset_resolver(resolver: Callable) -> void:
 	_renderer.set_asset_resolver(resolver)
 
+func set_surface_texture_source(resolver: Callable) -> void:
+	_renderer.set_surface_texture_source(resolver)
+
 func set_character_model_source(resolver: Callable) -> void:
 	_renderer.set_character_model_source(resolver)
 
@@ -144,6 +147,7 @@ func place_at(screen: Vector2) -> bool:
 func _render_document(doc: Dictionary, selected_id: int) -> void:
 	_renderer.rebuild(_world, doc.objects)
 	var errors := _renderer.model_load_errors()
+	errors.merge(_renderer.surface_texture_load_errors())
 	var first := "" if errors.is_empty() else str(errors.values()[0])
 	if not first.is_empty() and first != _last_model_error:
 		push_warning(first)

@@ -48,13 +48,15 @@ final class GodotSceneGraphValidator {
     private static final int MAX_BOX_COLLIDERS = 24;
     private static final int MAX_PHYSICS_BOXES = 8;
     private static final Set<String> EMITTER_FIELDS = Set.of("amount", "lifetime", "speed", "size", "color", "gravity_y", "spread", "loop");
+    private static final Set<String> TERRAIN_FIELDS = Set.of("surface", "heights");
+    private static final Set<String> TERRAIN_SURFACES = Set.of("grass", "earth", "stone");
     private static final Set<String> RIGID_BODY_CONFIG = Set.of("mass", "gravity");
     private static final java.util.regex.Pattern POINT_LIGHT_COLOR = java.util.regex.Pattern.compile("#[0-9A-Fa-f]{6}");
     private static final Set<String> CHARACTER_CONTROLS = Set.of("speed", "jump");
     private static final Set<String> BOX_FIELDS = Set.of("center", "size");
-    private static final Set<String> SHAPES = Set.of("cube", "sphere", "cylinder", "capsule", "plane", "cone", "pyramid", "torus", "platform", "group", "model", "ramp", "triangular_prism", "hemisphere", "character", "hud_button", "hud_joystick", "camera", "point_light", "collider_box", "trigger_box", "spawn_point", "physics_box", "world_text", "particles_3d", "hud_text", "hud_bar", "hud_image");
+    private static final Set<String> SHAPES = Set.of("cube", "sphere", "cylinder", "capsule", "plane", "cone", "pyramid", "torus", "platform", "group", "model", "ramp", "triangular_prism", "hemisphere", "character", "hud_button", "hud_joystick", "camera", "point_light", "collider_box", "trigger_box", "spawn_point", "physics_box", "world_text", "particles_3d", "hud_text", "hud_bar", "hud_image", "terrain");
     private static final Set<String> HUD_SHAPES = Set.of("hud_button", "hud_joystick", "hud_text", "hud_bar", "hud_image");
-    private static final Set<String> ROOT_LEAF_SINGLETONS = Set.of("character", "hud_button", "hud_joystick", "camera", "trigger_box", "spawn_point");
+    private static final Set<String> ROOT_LEAF_SINGLETONS = Set.of("character", "hud_button", "hud_joystick", "trigger_box", "spawn_point");
     private static final Set<String> DIRECTIONS = Set.of("north", "east", "south", "west");
 
     private GodotSceneGraphValidator() {}
@@ -93,9 +95,12 @@ final class GodotSceneGraphValidator {
         int emitters = 0;
         int hudTexts = 0, hudBars = 0, hudImages = 0;
         long spawnTarget = 0;
+        boolean hasExplicitStartupCamera = false;
         for (JsonElement entry : entries) {
             JsonObject node = object(entry);
             String shape = string(node.get("shape"));
+            boolean camera = "camera".equals(shape);
+            boolean hasCameraPreview = camera && node.has("camera_preview");
             boolean model = "model".equals(shape);
             boolean hasBox = model && node.has("box_collider");
             boolean character = "character".equals(shape);
@@ -103,6 +108,8 @@ final class GodotSceneGraphValidator {
             boolean hasSpawn = character && node.has("spawn_point_id");
             boolean characterVisual = character && node.has("character_visual");
             boolean pointLight = "point_light".equals(shape);
+            boolean terrain = "terrain".equals(shape);
+            boolean surfaceTexture = node.has("surface_texture");
             boolean physicsBox = "physics_box".equals(shape);
             boolean worldText = "world_text".equals(shape);
             boolean particleEmitter = "particles_3d".equals(shape);
@@ -112,8 +119,31 @@ final class GodotSceneGraphValidator {
             boolean joystickLayout = "hud_joystick".equals(shape) && node.has("hud_joystick");
             Set<String> fields = hasBox ? MODEL_BOX_FIELDS : model ? MODEL_FIELDS
                     : hasControls ? CHARACTER_FIELDS : pointLight ? POINT_LIGHT_FIELDS : OBJECT_FIELDS;
-            require(SHAPES.contains(shape) && node.size() == fields.size() + (hasSpawn ? 1 : 0) + (characterVisual ? 1 : 0) + (physicsBox || worldText || particleEmitter || hudText || hudBar || hudImage || joystickLayout ? 1 : 0)
+            require(SHAPES.contains(shape) && node.size() == fields.size() + (surfaceTexture ? 1 : 0) + (hasCameraPreview ? 1 : 0) + (hasSpawn ? 1 : 0) + (characterVisual ? 1 : 0) + (terrain || physicsBox || worldText || particleEmitter || hudText || hudBar || hudImage || joystickLayout ? 1 : 0)
                     && node.keySet().containsAll(fields));
+            if (hasCameraPreview) {
+                var preview = primitive(node.get("camera_preview"));
+                require(preview.isBoolean());
+                if (preview.getAsBoolean()) {
+                    require(!hasExplicitStartupCamera);
+                    hasExplicitStartupCamera = true;
+                }
+            }
+            if (terrain) {
+                JsonObject properties = object(node.get("terrain"));
+                require(properties.keySet().equals(TERRAIN_FIELDS)
+                        && TERRAIN_SURFACES.contains(string(properties.get("surface"))));
+                JsonArray heights = array(properties.get("heights"));
+                require(heights.size() == 9);
+                for (JsonElement height : heights) number(height, -4, 8);
+            }
+            if (surfaceTexture) {
+                JsonObject texture = object(node.get("surface_texture"));
+                require(Game3DNativeDocument.supportsSurfaceTexture(shape)
+                        && texture.keySet().equals(Set.of("asset_id", "format"))
+                        && Game3DHudImageAssets.isAssetId(string(texture.get("asset_id")))
+                        && Game3DHudImageAssets.isSurfaceTextureFormat(string(texture.get("format"))));
+            }
             if (characterVisual) {
                 var style = object(node.get("character_visual"));
                 require((style.keySet().equals(Set.of("asset_id")) || style.keySet().equals(Set.of("asset_id", "clip")))
@@ -200,7 +230,7 @@ final class GodotSceneGraphValidator {
             if (ROOT_LEAF_SINGLETONS.contains(shape)) {
                 require(parent == 0 && singletonShapes.add(shape));
             }
-            if (hudText || hudBar || hudImage) require(parent == 0);
+            if (hudText || hudBar || hudImage || camera) require(parent == 0);
             if (pointLight) require(parent == 0 && ++pointLights <= MAX_POINT_LIGHTS);
             if ("collider_box".equals(shape)) require(parent == 0 && ++boxColliders <= MAX_BOX_COLLIDERS);
             if (physicsBox) require(parent == 0 && ++physicsBoxes <= MAX_PHYSICS_BOXES);
@@ -221,7 +251,7 @@ final class GodotSceneGraphValidator {
         for (long id : parents.keySet()) {
             String parentShape = shapes.get(parents.get(id));
             require(parentShape == null || (!ROOT_LEAF_SINGLETONS.contains(parentShape)
-                    && !"point_light".equals(parentShape) && !"collider_box".equals(parentShape)
+                    && !"camera".equals(parentShape) && !"point_light".equals(parentShape) && !"collider_box".equals(parentShape)
                     && !"physics_box".equals(parentShape) && !Game3DNativeDocument.isPositionedHud(parentShape)));
             Set<Long> path = new HashSet<>();
             while (id != 0) {
@@ -258,7 +288,7 @@ final class GodotSceneGraphValidator {
                 if (definition.arguments().get(i) == Game3DBlockCatalog.ArgumentKind.OBJECT_ID) {
                     long target = Long.parseLong(block.parameters().get(i));
                     String shape = objectShapes.get(target);
-                    require(shape != null && Game3DBlockCatalog.acceptsObjectShape(definition.op(), shape));
+                    require(shape != null && Game3DBlockCatalog.acceptsObjectShape(definition.op(), i, shape));
                 }
             }
         }

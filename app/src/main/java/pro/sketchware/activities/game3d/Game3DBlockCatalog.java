@@ -40,6 +40,7 @@ public final class Game3DBlockCatalog {
         HUD_TEXT_LITERAL("%s", "Texto", null),
         CLIP_NAME("%s", "", null),
         OBJECT_ID("%m.game3dObject", "", null),
+        SCENE_ID("%m.game3dScene", "", null),
         NUMBER_EXPRESSION("%d", "0", NUMBER),
         BOOLEAN_EXPRESSION("%b", "", BOOLEAN);
 
@@ -78,7 +79,7 @@ public final class Game3DBlockCatalog {
                 case BOOLEAN_LITERAL -> "true".equals(text) || "false".equals(text);
                 case VARIABLE_NAME -> VARIABLE_TEXT.matcher(text).matches();
                 case CLIP_NAME -> Game3DCharacterProfile.isClipName(text);
-                case OBJECT_ID -> OBJECT_ID_TEXT.matcher(text).matches()
+                case OBJECT_ID, SCENE_ID -> OBJECT_ID_TEXT.matcher(text).matches()
                         && Long.parseLong(text) <= Integer.MAX_VALUE;
                 case BOOLEAN_EXPRESSION, CODE_SOURCE, HUD_TEXT_LITERAL -> false;
             };
@@ -171,6 +172,14 @@ public final class Game3DBlockCatalog {
                     block("get_velocity_y", "velocidade Y de %m.game3dObject", NUMBER, 0, OBJECT_ID),
                     block("get_velocity_z", "velocidade Z de %m.game3dObject", NUMBER, 0, OBJECT_ID),
                     block("is_grounded", "%m.game3dObject no chão", BOOLEAN, 0, OBJECT_ID)),
+            category("camera", "Câmera", 0xFF6352BD,
+                    block("set_active_camera", "usar câmera %m.game3dObject", STATEMENT, 0, OBJECT_ID),
+                    block("set_camera_target", "fazer câmera %m.game3dObject seguir %m.game3dObject",
+                            STATEMENT, 0, OBJECT_ID, OBJECT_ID),
+                    block("clear_camera_target", "remover alvo da câmera %m.game3dObject",
+                            STATEMENT, 0, OBJECT_ID)),
+            category("scene", "Cena", 0xFF8051B7,
+                    block("switch_scene", "trocar para cena %m.game3dScene", STATEMENT, 0, SCENE_ID)),
             category("hud", "HUD", 0xFF167E91,
                     block("set_hud_text", "definir texto de %m.game3dObject para %s", STATEMENT, 0,
                             OBJECT_ID, HUD_TEXT_LITERAL),
@@ -198,6 +207,15 @@ public final class Game3DBlockCatalog {
     private Game3DBlockCatalog() {}
 
     public static List<CategoryDef> categories() { return CATEGORIES; }
+    static List<CategoryDef> categoriesForEvent(String event) {
+        if (allowsSceneSwitch(event)) return CATEGORIES;
+        return CATEGORIES.stream().filter(category -> !"scene".equals(category.id())).toList();
+    }
+
+    static boolean allowsSceneSwitch(String event) {
+        return "button_press".equals(event) || "trigger_enter".equals(event) || "trigger_exit".equals(event);
+    }
+
     public static List<EventDef> events() { return EVENTS; }
     public static BlockDef find(String op) { return BY_OP.get(op); }
 
@@ -211,8 +229,13 @@ public final class Game3DBlockCatalog {
 
     /** The scene shape required by a typed object picker, or null for an unrestricted object ID. */
     public static String requiredObjectShape(String op) {
-        if (op == null) return null;
+        return requiredObjectShape(op, 0);
+    }
+
+    public static String requiredObjectShape(String op, int argumentIndex) {
+        if (op == null || argumentIndex != 0) return null;
         return switch (op) {
+            case "set_active_camera", "set_camera_target", "clear_camera_target" -> "camera";
             case "joystick_x", "joystick_y" -> "hud_joystick";
             case "button_pressed" -> "hud_button";
             case "set_hud_text" -> "hud_text";
@@ -225,10 +248,16 @@ public final class Game3DBlockCatalog {
 
     /** Match exact typed targets; screen-space HUD nodes are never valid world-transform targets. */
     public static boolean acceptsObjectShape(String op, String actualShape) {
-        String requiredShape = requiredObjectShape(op);
+        return acceptsObjectShape(op, 0, actualShape);
+    }
+
+    public static boolean acceptsObjectShape(String op, int argumentIndex, String actualShape) {
+        String requiredShape = requiredObjectShape(op, argumentIndex);
         if (requiredShape != null) return requiredShape.equals(actualShape);
         if (op == null) return false;
         return switch (op) {
+            case "set_camera_target" -> argumentIndex == 1 && actualShape != null
+                    && !actualShape.startsWith("hud_") && !"camera".equals(actualShape);
             case "set_xyz", "move_xyz" ->
                     actualShape != null && !actualShape.startsWith("hud_") && !"physics_box".equals(actualShape);
             case "get_x", "get_y", "get_z" ->

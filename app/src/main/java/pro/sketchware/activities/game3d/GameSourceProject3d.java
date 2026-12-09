@@ -132,6 +132,8 @@ final class GameSourceProject3d {
     int createScene(String name) { return collection.create(name); }
     boolean renameScene(int id, String name) { return collection.rename(id, name); }
     boolean makeInitial(int id) { return collection.makeInitial(id); }
+    boolean allowsSceneTargets(int id, JsonObject program) { return collection.allowsSceneTargets(id, program); }
+    boolean hasInboundSceneReferences(int id) { return collection.hasInboundSceneReferences(id); }
 
     int duplicateScene(int id, String name) {
         int added = collection.duplicate(id, name);

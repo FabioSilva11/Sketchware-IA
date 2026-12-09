@@ -37,9 +37,11 @@ import pro.sketchware.workspace.WorkspacePathManager;
 public final class Game3DPreviewActivity extends GodotActivity {
     private static final String TOKEN = "preview_token";
     private static final String PROJECT = "preview_project";
-    private static final int MAX_BYTES = 1024 * 1024;
+    private static final String START_SCENE = "preview_start_scene";
     private static final long MAX_AGE_MS = 86_400_000L;
     private String snapshot = "";
+    private String collectionSnapshot = "";
+    private int previewSceneId;
     private Path snapshotFile;
     private Game3DModelAssets models;
     private Game3DHudImageAssets images;
@@ -49,9 +51,13 @@ public final class Game3DPreviewActivity extends GodotActivity {
         return context.getCacheDir().toPath().resolve("game3d_playtest");
     }
 
-    static Intent createIntent(Context context, JsonObject scene, String projectId) throws IOException {
-        byte[] bytes = scene.toString().getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > MAX_BYTES) throw new IOException("Scene too large");
+    static Intent createIntent(Context context, JsonObject snapshot, int sceneId, String projectId) throws IOException {
+        byte[] bytes = snapshot.toString().getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > Game3DSceneCollection.FILE_LIMIT) throw new IOException("Scene collection too large");
+        var collection = new Game3DSceneCollection();
+        if (!collection.load(snapshot) || collection.listScenes().stream().noneMatch(entry -> entry.id() == sceneId)) {
+            throw new IOException("Invalid preview scene");
+        }
         Path directory = Files.createDirectories(cache(context));
         if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid cache");
         try (var entries = Files.newDirectoryStream(directory, "*.json")) {
@@ -70,26 +76,30 @@ public final class Game3DPreviewActivity extends GodotActivity {
             Files.deleteIfExists(file);
             throw error;
         }
-        return new Intent(context, Game3DPreviewActivity.class).putExtra(TOKEN, token).putExtra(PROJECT, projectId);
+        return new Intent(context, Game3DPreviewActivity.class).putExtra(TOKEN, token)
+                .putExtra(PROJECT, projectId).putExtra(START_SCENE, sceneId);
     }
 
     @Override protected void onCreate(Bundle state) {
         String token = getIntent().getStringExtra(TOKEN);
-        if (token != null && token.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) {
-            snapshotFile = cache(this).resolve(token + ".json");
+        Path directory = cache(this);
+        if (token != null && token.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+                && Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+            snapshotFile = directory.resolve(token + ".json");
             try {
-                if (Files.isRegularFile(snapshotFile, LinkOption.NOFOLLOW_LINKS)) {
-                    try (var input = Files.newInputStream(snapshotFile, LinkOption.NOFOLLOW_LINKS)) {
-                        var output = new ByteArrayOutputStream();
-                        var buffer = new byte[8192];
-                        for (int count; (count = input.read(buffer)) != -1; ) {
-                            if (output.size() + count > MAX_BYTES) throw new IOException("Scene too large");
-                            output.write(buffer, 0, count);
-                        }
-                        snapshot = new String(output.toByteArray(), StandardCharsets.UTF_8);
+                if (getIntent().hasExtra(START_SCENE)) {
+                    int initialPreviewScene = getIntent().getIntExtra(START_SCENE, 0);
+                    var collection = new Game3DSceneCollection();
+                    if (collection.open(snapshotFile) && collection.listScenes().stream()
+                            .anyMatch(entry -> entry.id() == initialPreviewScene)) {
+                        collectionSnapshot = collection.snapshot().toString();
+                        previewSceneId = initialPreviewScene;
                     }
+                } else {
+                    // Older pending intents carried a single scene. Validate it before any fallback.
+                    snapshot = readLegacySingleScene(snapshotFile);
                 }
-            } catch (IOException ignored) {
+            } catch (IOException | RuntimeException ignored) {
                 // The failure path returns to the still-open editor without changing its data.
             }
         }
@@ -107,7 +117,20 @@ public final class Game3DPreviewActivity extends GodotActivity {
             @Override public void handleOnBackPressed() { finish(); }
         });
         hideBars();
-        if (snapshot.isEmpty()) previewFailed();
+        if (snapshot.isEmpty() && collectionSnapshot.isEmpty()) previewFailed();
+    }
+
+    private static String readLegacySingleScene(Path file) throws IOException {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return "";
+        try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            var output = new ByteArrayOutputStream();
+            var buffer = new byte[8192];
+            for (int count; (count = input.read(buffer)) != -1; ) {
+                if (output.size() + count > GodotSceneGraphValidator.MAX_BYTES) throw new IOException("Scene too large");
+                output.write(buffer, 0, count);
+            }
+            return GodotSceneGraphValidator.parse(output.toByteArray()).toString();
+        }
     }
 
     private void hideBars() {
@@ -162,6 +185,8 @@ public final class Game3DPreviewActivity extends GodotActivity {
             return Game3DHudImageAssets.renderBytes(images, id, format);
         }
         @UsedByGodot public String scene_json() { return snapshot; }
+        @UsedByGodot public String collection_json() { return collectionSnapshot; }
+        @UsedByGodot public int preview_scene_id() { return previewSceneId; }
         @UsedByGodot public void playtest_failed() { runOnUiThread(Game3DPreviewActivity.this::previewFailed); }
     }
 }

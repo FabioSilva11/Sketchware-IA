@@ -67,6 +67,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
     private boolean moveMode, resizeMode, moveSnap = true;
     private boolean cameraLocked;
     private String documentId = UUID.randomUUID().toString();
+    private long editRevision;
     private String viewportMoveMode;
     private boolean propertiesOpen, propertiesShown;
     private int selected, tab;
@@ -153,6 +154,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         quickProperties = Game3DNativeQuickProperties.mount(rail, new Game3DNativeQuickProperties.Callbacks() {
             @Override public List<JsonObject> objects() { return document.objects(); }
+            @Override public int cameraPreviewId() { return document.cameraPreviewId(); }
             @Override public void selectObject(int id) { select(id); }
             @Override public String sceneTitle() { return activity.currentSceneTitle(); }
             @Override public boolean supportsEvent(int id, String event) { return id == 0 && !readOnly; }
@@ -458,10 +460,6 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
             message("A cena já tem quatro luzes pontuais.");
             return false;
         }
-        if ("camera".equals(shape) && document.hasShape(shape)) {
-            message("A cena já tem uma câmera. Use a aba Objetos para editá-la.");
-            return false;
-        }
         if (!"character".equals(shape) || !document.hasCharacter()) return true;
         message(activity.getString(R.string.game_3d_character_already_placed));
         return false;
@@ -757,6 +755,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
     }
 
     private void changed() {
+        editRevision++;
         if (selected != 0 && document.getObject(selected) == null) {
             selected = 0;
             propertiesOpen = false;
@@ -802,6 +801,16 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
         boolean camera = Game3DNativeDocument.isCamera(node);
         boolean light = Game3DNativeDocument.isPointLight(node);
         boolean spawn = Game3DNativeDocument.isSpawnPoint(node);
+        if (field == Game3DNativeQuickProperties.Field.TERRAIN) {
+            if (Game3DNativeDocument.isTerrain(node)) showTerrain(id, node, editable);
+            return;
+        }
+        if (field == Game3DNativeQuickProperties.Field.SURFACE_TEXTURE) {
+            if (Game3DNativeDocument.supportsSurfaceTexture(node.get("shape").getAsString())) {
+                showSurfaceTexture(id, node, editable);
+            }
+            return;
+        }
         if (field == Game3DNativeQuickProperties.Field.PARTICLES) {
             if (Game3DNativeDocument.isEmitter(node)) showParticles(id, node, editable);
             return;
@@ -836,7 +845,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
             return;
         }
         if (field == Game3DNativeQuickProperties.Field.CAMERA_PREVIEW) {
-            if (camera && editable && document.setCameraPreview(id, !node.get("active").getAsBoolean())) changed();
+            if (camera && editable && document.setCameraPreview(id, document.cameraPreviewId() != id)) changed();
             else message("Não foi possível alterar o uso da câmera na prévia.");
             return;
         }
@@ -858,7 +867,7 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
             case ROTATION -> "Rotação";
             case SCALE -> "Escala";
             case STATE -> "Estado do objeto";
-            case COMPONENT, BOX_COLLIDER, CAMERA_PREVIEW, POINT_LIGHT, SPAWN_LINK, CHARACTER_APPEARANCE, PHYSICS_BOX, WORLD_TEXT, PARTICLES, HUD_TEXT, HUD_BAR, HUD_IMAGE -> null;
+            case COMPONENT, BOX_COLLIDER, CAMERA_PREVIEW, POINT_LIGHT, SPAWN_LINK, CHARACTER_APPEARANCE, PHYSICS_BOX, WORLD_TEXT, TERRAIN, SURFACE_TEXTURE, PARTICLES, HUD_TEXT, HUD_BAR, HUD_IMAGE -> null;
         };
         if (title == null) return;
         LinearLayout body = new LinearLayout(activity);
@@ -1082,6 +1091,136 @@ final class Game3DNativeEditorController implements Game3DViewportBridge.Listene
             });
         });
         dialog.show();
+    }
+
+    private void showSurfaceTexture(int id, JsonObject node, boolean editable) {
+        boolean hasTexture = node.has("surface_texture");
+        var dialog = new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                .setTitle(R.string.game_3d_surface_texture)
+                .setMessage(hasTexture ? R.string.game_3d_surface_texture_set
+                        : R.string.game_3d_surface_texture_hint)
+                .setNegativeButton(R.string.game_3d_surface_texture_close, null);
+        if (editable) {
+            dialog.setPositiveButton(hasTexture ? R.string.game_3d_surface_texture_replace
+                    : R.string.game_3d_surface_texture_choose, (ignored, which) -> activity.pickSurfaceTexture(id));
+            if (hasTexture) {
+                dialog.setNeutralButton(R.string.game_3d_surface_texture_remove, (ignored, which) -> {
+                    if (canEditSurfaceTexture(id) && document.clearSurfaceTexture(id)) changed();
+                });
+            }
+        }
+        dialog.show();
+    }
+
+    String surfaceTextureEditVisit() { return documentId; }
+    long surfaceTextureEditRevision() { return editRevision; }
+
+    boolean canEditSurfaceTexture(int id) {
+        JsonObject object = document.getObject(id);
+        return mounted && !playing && !previewRequest && tab == 0 && editableObject(id)
+                && object != null && Game3DNativeDocument.supportsSurfaceTexture(object.get("shape").getAsString());
+    }
+
+    boolean applySurfaceTexture(int id, Game3DHudImageAssets.Asset asset) {
+        if (!canEditSurfaceTexture(id)) return false;
+        JsonObject current = document.getObject(id).getAsJsonObject("surface_texture");
+        if (current != null && asset.id().equals(current.get("asset_id").getAsString())
+                && asset.format().extension.equals(current.get("format").getAsString())) return true;
+        if (!document.setSurfaceTexture(id, asset.id(), asset.format().extension)) return false;
+        changed();
+        return true;
+    }
+
+    private void showTerrain(int id, JsonObject node, boolean editable) {
+        var profile = node.getAsJsonObject("terrain");
+        var body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(24), 0, dp(24), dp(8));
+        String[] surfaces = {"grass", "earth", "stone"};
+        var options = new android.widget.RadioGroup(activity);
+        options.setOrientation(LinearLayout.HORIZONTAL);
+        section(body, activity.getString(R.string.game_3d_terrain_surface));
+        body.addView(options);
+        int[] choiceIds = new int[surfaces.length];
+        for (int i = 0; i < surfaces.length; i++) {
+            var choice = new com.google.android.material.radiobutton.MaterialRadioButton(activity);
+            choiceIds[i] = View.generateViewId();
+            choice.setId(choiceIds[i]);
+            choice.setText(Game3DNativeQuickProperties.surfaceLabel(surfaces[i]));
+            choice.setMinHeight(dp(48));
+            choice.setEnabled(editable);
+            options.addView(choice, new android.widget.RadioGroup.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            if (surfaces[i].equals(profile.get("surface").getAsString())) options.check(choice.getId());
+        }
+
+        section(body, activity.getString(R.string.game_3d_terrain_heights));
+        text(body, activity.getString(R.string.game_3d_terrain_grid_help));
+        EditText[] fields = new EditText[Game3DNativeDocument.TERRAIN_POINT_COUNT];
+        int width = Game3DNativeDocument.TERRAIN_GRID_SIZE;
+        for (int z = 0; z < width; z++) {
+            var row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            body.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            for (int x = 0; x < width; x++) {
+                int index = z * width + x;
+                var column = new LinearLayout(activity);
+                column.setOrientation(LinearLayout.VERTICAL);
+                row.addView(column, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                var label = text(column, activity.getString(R.string.game_3d_terrain_grid_point, x - 1, z - 1));
+                fields[index] = input(column, activity.getString(R.string.game_3d_terrain_height_point, x - 1, z - 1),
+                        number(profile.getAsJsonArray("heights").get(index).getAsDouble()), true, editable);
+                fields[index].setId(View.generateViewId());
+                fields[index].setSelectAllOnFocus(true);
+                label.setLabelFor(fields[index].getId());
+            }
+        }
+
+        if (editable) {
+            var presets = new LinearLayout(activity);
+            presets.setOrientation(LinearLayout.HORIZONTAL);
+            body.addView(presets);
+            command(presets, activity.getString(R.string.game_3d_terrain_hill),
+                    () -> fillTerrainHeights(fields, new double[]{0, 0, 0, 0, 2, 0, 0, 0, 0}));
+            command(presets, activity.getString(R.string.game_3d_terrain_valley),
+                    () -> fillTerrainHeights(fields, new double[]{1, 0, 1, 1, -2, 1, 1, 0, 1}));
+        }
+        var scroll = new android.widget.ScrollView(activity);
+        scroll.addView(body);
+        var builder = new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                .setTitle(R.string.game_3d_terrain_relief).setView(scroll)
+                .setNegativeButton(editable ? R.string.game_3d_terrain_cancel : R.string.game_3d_terrain_close, null);
+        if (editable) builder.setPositiveButton(R.string.game_3d_terrain_apply, null);
+        var dialog = builder.create();
+        dialog.setOnShowListener(ignored -> {
+            if (!editable) return;
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                double[] heights = new double[fields.length];
+                for (int i = 0; i < fields.length; i++) {
+                    heights[i] = boundedDecimal(fields[i], Game3DNativeDocument.TERRAIN_MIN_HEIGHT,
+                            Game3DNativeDocument.TERRAIN_MAX_HEIGHT, activity.getString(R.string.game_3d_terrain_range_error));
+                    if (!Double.isFinite(heights[i])) return;
+                }
+                String surface = null;
+                for (int i = 0; i < choiceIds.length; i++) {
+                    if (choiceIds[i] == options.getCheckedRadioButtonId()) surface = surfaces[i];
+                }
+                if (!document.setTerrain(id, surface, heights)) {
+                    message(activity.getString(R.string.game_3d_terrain_change_failed));
+                    return;
+                }
+                changed();
+                dialog.dismiss();
+            });
+        });
+        dialog.show();
+    }
+
+    private static void fillTerrainHeights(EditText[] fields, double[] heights) {
+        for (int i = 0; i < fields.length; i++) {
+            fields[i].setError(null);
+            fields[i].setText(number(heights[i]));
+        }
     }
 
     private void showParticles(int id, JsonObject node, boolean editable) {
