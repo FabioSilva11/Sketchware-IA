@@ -205,7 +205,8 @@ func _ready() -> void:
 	if _state.is_empty():
 		return
 	actor = Demo.instantiate()
-	for name in ["CubeA", "CubeB", "Platform", "Ramp"]:
+	# Sample geometry must not become part of an authored world.
+	for name in ["Terrain", "CubeA", "CubeB", "Platform", "Ramp"]:
 		var fixture := actor.get_node(name)
 		actor.remove_child(fixture)
 		fixture.free()

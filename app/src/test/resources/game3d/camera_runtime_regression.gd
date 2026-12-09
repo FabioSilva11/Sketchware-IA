@@ -21,9 +21,12 @@ func _direct() -> void:
 	var graph := Graph.new()
 	if graph.add_object("character") != 1:
 		return _fail("Character fixture unavailable.")
+	var floor_id := graph.add_object_at("plane", Vector3(0, -0.025, 0))
+	if floor_id != 2 or not graph.set_transform(floor_id, Vector3(0, -0.025, 0), Vector3.ZERO, Vector3(16, 1, 16)):
+		return _fail("The camera test needs an explicitly authored floor.")
 	var legacy: Dictionary = graph.snapshot()
 	var camera_id := graph.add_object_at("camera", POSITION)
-	if camera_id != 2 or not graph.set_transform(camera_id, POSITION, ROTATION_DEGREES, Vector3.ONE):
+	if camera_id != 3 or not graph.set_transform(camera_id, POSITION, ROTATION_DEGREES, Vector3.ONE):
 		return _fail("The graph must authorize a placed camera with position and rotation.")
 	# Explicit assignments keep this test independent of the Godot add_object defaults.
 	if not graph.update_object(camera_id, {"active": false, "visible": true}):
@@ -82,7 +85,7 @@ func _export() -> void:
 		if not runner.switch_scene(id) or runner.runtime == null:
 			return _fail("Switch to packaged scene %d failed: %s" % [id, runner.last_error])
 		if id == 3:
-			var anchor: Node3D = runner.runtime.renderer.get_node(3)
+			var anchor: Node3D = runner.runtime.renderer.get_node(4)
 			if not is_instance_valid(anchor) or anchor.get_node_or_null("ImportedModel") == null:
 				return _fail("Active-camera scene did not use the packaged GLB path.")
 		if not await _assert_runtime(runner.runtime, id == 3, "export scene %d" % id):

@@ -12,6 +12,9 @@ func _run() -> void:
 	var stick := graph.add_object_at("hud_joystick", Vector3.ZERO, "Direcao")
 	if person <= 0 or button <= 0 or stick <= 0:
 		return _fail("Authorable scene HUD shapes are missing.")
+	var floor_id := graph.add_object_at("plane", Vector3(0, -0.025, 0))
+	if floor_id <= 0 or not graph.set_transform(floor_id, Vector3(0, -0.025, 0), Vector3.ZERO, Vector3(16, 1, 16)):
+		return _fail("The motion fixture needs an explicitly authored floor.")
 	var idle := Play.new()
 	if not idle.configure(graph.snapshot()):
 		return _fail("Unwired authored HUD preview rejected.")

@@ -194,7 +194,7 @@ func _physics_process(delta: float) -> void:
 		player.velocity.y = _program.jump
 	_jump_requested = false
 	player.move_and_slide()
-	if player.position.y < -5.0:
+	if fixture_play and player.position.y < -5.0:
 		restart()
 	if not is_instance_valid(_authored_camera_anchor):
 		camera.position = camera.position.lerp(player.position + CAMERA_OFFSET, 1.0 - exp(-9.0 * delta))

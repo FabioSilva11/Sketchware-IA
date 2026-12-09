@@ -24,6 +24,9 @@ func _verify() -> void:
 	var cube := graph.add_object_at("cube", Vector3(8, 0, 7))
 	if cube <= 0:
 		return _fail("Could not author a non-Character object for rejection tests.")
+	var floor_id := graph.add_object_at("plane", Vector3(0, -0.025, 0))
+	if floor_id <= 0 or not graph.set_transform(floor_id, Vector3(0, -0.025, 0), Vector3.ZERO, Vector3(16, 1, 16)):
+		return _fail("The motion fixture needs an explicitly authored floor.")
 	var base := graph.snapshot()
 
 	# Legacy beta commands can be opened and removed, but never drive the

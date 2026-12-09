@@ -36,6 +36,9 @@ public final class Game3DAuthoredCharacterExportSmoke {
         check(doc.insert("hud_button", 0, 0, 0) == 3, "place an authored HUD button");
         check(doc.rename(3, "Impulso"), "set authored button label");
         check(doc.insert("hud_joystick", 0, 0, 0) == 4, "place an authored HUD joystick");
+        int floorId = doc.insert("plane", 0, -0.025, 0);
+        check(floorId == 5 && doc.transform(floorId, new double[]{0, -0.025, 0},
+                new double[]{0, 0, 0}, new double[]{16, 1, 16}), "author floor for motion tests");
         check(collection.duplicate(1, "Sem lógica") == 2 &&
                 collection.replaceScene(2, doc.snapshot()), "unprogrammed HUD in the second scene");
         var unwired = doc.snapshot();

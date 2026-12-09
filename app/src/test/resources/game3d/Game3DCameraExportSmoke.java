@@ -16,11 +16,14 @@ public final class Game3DCameraExportSmoke {
             {"version":4,"next_id":1,"objects":[],"goal":null,"scripts":{"start":[],"goal":[]}}
             """)), "open legacy v4 without camera");
         check(doc.insert("character", 0, 0, 0) == 1, "author character");
+        int floorId = doc.insert("plane", 0, -0.025, 0);
+        check(floorId == 2 && doc.transform(floorId, new double[]{0, -0.025, 0},
+                new double[]{0, 0, 0}, new double[]{16, 1, 16}), "author floor for camera motion");
         var project = new Game3DSceneCollection();
         check(project.fromSingle("Sem câmera", doc), "legacy v4 scene kept in collection");
 
         int cameraId = doc.insert("camera", 6, 3, -4);
-        check(cameraId == 2, "insert native camera");
+        check(cameraId == 3, "insert native camera");
         check(!doc.getObject(cameraId).get("active").getAsBoolean()
                 && doc.getObject(cameraId).get("visible").getAsBoolean(), "placed camera is visible but inactive");
         check(doc.transform(cameraId, new double[]{6, 3, -4}, new double[]{-23, 37, 8},
@@ -35,7 +38,7 @@ public final class Game3DCameraExportSmoke {
         try (var in = Files.newInputStream(fixture)) {
             model = new Game3DModelAssets(vault).importGlb(in, "Presença da câmera.glb");
         }
-        check(doc.insertModel(model.id(), model.displayName(), 40, 0, 40) == 3,
+        check(doc.insertModel(model.id(), model.displayName(), 40, 0, 40) == 4,
                 "exercise pre-staged GLB renderer route");
         Path saved = output.resolve("authored-camera-scene.json");
         check(doc.save(saved), "save active scene");

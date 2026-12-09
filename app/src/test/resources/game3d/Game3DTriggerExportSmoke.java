@@ -31,6 +31,9 @@ public final class Game3DTriggerExportSmoke {
         check(doc.insert("cube", 0, 1.8, 0.4) == 4 &&
                 doc.transform(4, new double[]{0,1.8,0.4}, new double[]{0,0,0}, new double[]{0.1,0.1,0.1}),
                 "overlap a static body inside the area but above the character path");
+        int floorId = doc.insert("plane", 0, -0.025, 0);
+        check(floorId == 5 && doc.transform(floorId, new double[]{0, -0.025, 0},
+                new double[]{0, 0, 0}, new double[]{16, 1, 16}), "author floor for motion tests");
         var program = object("""
             {"trigger_enter":[{"op":"move_xyz","args":[2,
                {"op":"number","args":[1]},{"op":"number","args":[0]},{"op":"number","args":[0]}]}],
