@@ -249,6 +249,21 @@ public class GameScene {
         return copy;
     }
 
+    /** Duplicate local events as independent trees. Inherited prefab scripts stay shared. */
+    public GameObjectBean duplicateObject(GameObjectBean source, float dx, float dy) {
+        GameObjectBean duplicate = cloneObjectWithUniqueIdentity(source, dx, dy, false);
+        objects.add(duplicate);
+        int originalCount = scripts.size();
+        for (int i = 0; i < originalCount; i++) {
+            GameScriptNode original = scripts.get(i);
+            if (original == null || !source.id.equals(original.targetObjectId)) continue;
+            GameScriptNode copy = original.copy();
+            copy.targetObjectId = duplicate.id;
+            scripts.add(copy);
+        }
+        return duplicate;
+    }
+
     private boolean hasObjectWithId(String id, GameObjectBean ignore) {
         if (objects == null || id == null) {
             return false;

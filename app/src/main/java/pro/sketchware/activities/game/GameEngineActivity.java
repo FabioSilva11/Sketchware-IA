@@ -32,7 +32,8 @@ import androidx.core.content.FileProvider;
 import androidx.core.view.GravityCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
-import androidx.viewpager.widget.PagerAdapter;
+import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentPagerAdapter;
 import androidx.viewpager.widget.ViewPager;
 
 import com.besome.sketch.design.DesignActivity;
@@ -165,8 +166,9 @@ public class GameEngineActivity extends BaseAppCompatActivity {
                     reloadResourcesAfterManagerReturn());
 
     private final ActivityResultLauncher<Intent> logicEditorLauncher =
-            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result ->
-                    reloadGameProjectAfterLogicReturn());
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                    if (result.getResultCode() == RESULT_OK && projectLoaded) reloadGameProjectAfterLogicReturn();
+                });
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -184,6 +186,8 @@ public class GameEngineActivity extends BaseAppCompatActivity {
             paletteVisible = savedInstanceState.getBoolean(STATE_PALETTE_OPEN, true);
             inspectorVisible = savedInstanceState.getBoolean(STATE_INSPECTOR_OPEN, false);
             currentTab = savedInstanceState.getInt(STATE_ACTIVE_TAB, TAB_DESIGN);
+            restoredObjectId = savedInstanceState.getString("selected_object");
+            restoredViewport = savedInstanceState.getBundle("game_viewport");
         } else if (getIntent() != null) {
             scId = getIntent().getStringExtra(STATE_SC_ID);
             pendingSceneId = getIntent().getStringExtra("scene_id");
@@ -231,8 +235,7 @@ public class GameEngineActivity extends BaseAppCompatActivity {
     public void onPause() {
         super.onPause();
         if (projectLoaded && gameProject != null) {
-            GameProjectRepository.save(scId, gameProject);
-            saveSketchwareRegistriesAsync(false);
+            if (!isFinishing() && saveGame()) saveSketchwareRegistriesAsync(false);
         }
     }
 
@@ -246,6 +249,11 @@ public class GameEngineActivity extends BaseAppCompatActivity {
         outState.putBoolean(STATE_PALETTE_OPEN, paletteVisible);
         outState.putBoolean(STATE_INSPECTOR_OPEN, inspectorVisible);
         outState.putInt(STATE_ACTIVE_TAB, currentTab);
+        if (gameStage != null) {
+            GameObjectBean selection = gameStage.getSelectedObject();
+            if (selection != null) outState.putString("selected_object", selection.id);
+            outState.putBundle("game_viewport", gameStage.saveViewport());
+        }
     }
 
     @Override
@@ -279,8 +287,7 @@ public class GameEngineActivity extends BaseAppCompatActivity {
             return true;
         } else if (itemId == R.id.design_option_menu_title_save_project) {
             if (projectLoaded && gameProject != null) {
-                GameProjectRepository.save(scId, gameProject);
-                saveSketchwareRegistriesAsync(true);
+                if (saveGame()) saveSketchwareRegistriesAsync(true);
             }
             return true;
         } else if (itemId == R.id.game_option_menu_preview) {
@@ -305,8 +312,7 @@ public class GameEngineActivity extends BaseAppCompatActivity {
             return;
         }
         if (projectLoaded && gameProject != null) {
-            GameProjectRepository.save(scId, gameProject);
-            saveAndCloseProject();
+            if (saveGame()) saveAndCloseProject();
             return;
         }
         super.onBackPressed();
@@ -323,6 +329,7 @@ public class GameEngineActivity extends BaseAppCompatActivity {
         if (currentBuildTask != null && !currentBuildTask.isBuildFinished) {
             currentBuildTask.canceled = true;
         }
+        if (gameStage != null) gameStage.removeCallbacks(pendingSave);
         ioExecutor.shutdownNow();
         buildExecutor.shutdownNow();
         super.onDestroy();
@@ -448,8 +455,6 @@ public class GameEngineActivity extends BaseAppCompatActivity {
                 return;
             }
             gameStage.addObjectFromPalette(type);
-            refreshTabsAfterMutation();
-            markGameModified();
         });
         designPageContainer.addView(gamePalette, new LinearLayout.LayoutParams(
                 dp(120),
@@ -513,13 +518,24 @@ public class GameEngineActivity extends BaseAppCompatActivity {
 
         bottomPopupMenu = new PopupMenu(this, btnOptions);
         bottomMenu = bottomPopupMenu.getMenu();
-        bottomMenu.add(Menu.NONE, 1, 0, "Preview Game (2D)")
+        bottomMenu.add(Menu.NONE, 9, 0, R.string.game_editor_start)
+                .setIcon(R.drawable.ic_mtrl_circle_play)
+                .setOnMenuItemClickListener(item -> {
+                    launchPlayPreview(true);
+                    return true;
+                });
+        bottomMenu.add(Menu.NONE, 1, 0, R.string.game_editor_scene)
                 .setIcon(R.drawable.ic_mtrl_circle_play)
                 .setOnMenuItemClickListener(item -> {
                     launchPlayPreview();
                     return true;
                 });
-        bottomMenu.add(Menu.NONE, 2, 1, "Build and Install APK")
+        bottomMenu.add(Menu.NONE, 10, 2, R.string.game_editor_debug)
+                .setOnMenuItemClickListener(item -> {
+                    startApkBuild(true);
+                    return true;
+                });
+        bottomMenu.add(Menu.NONE, 2, 1, R.string.game_editor_build)
                 .setIcon(R.drawable.ic_mtrl_apk_install)
                 .setOnMenuItemClickListener(item -> {
                     startApkBuild();
@@ -542,13 +558,23 @@ public class GameEngineActivity extends BaseAppCompatActivity {
                     openHierarchyDialog();
                     return true;
                 });
-        bottomMenu.add(Menu.NONE, 5, 4, "2D Engine Settings")
+        bottomMenu.add(Menu.NONE, 5, 4, R.string.game_editor_settings)
                 .setIcon(R.drawable.ic_mtrl_tune)
                 .setOnMenuItemClickListener(item -> {
                     openEngineSettingsDialog();
                     return true;
                 });
-        bottomMenu.add(Menu.NONE, 7, 6, "Show Last Compile Error")
+        bottomMenu.add(Menu.NONE, 11, 5, R.string.game_editor_diagnostics)
+                .setOnMenuItemClickListener(item -> {
+                    showProjectReport();
+                    return true;
+                });
+        bottomMenu.add(Menu.NONE, 12, 6, R.string.game_editor_backup)
+                .setOnMenuItemClickListener(item -> {
+                    showBackup();
+                    return true;
+                });
+        bottomMenu.add(Menu.NONE, 7, 7, "Show Last Compile Error")
                 .setOnMenuItemClickListener(item -> {
                     new CompileErrorSaver(scId).showLastErrors(this);
                     return true;
@@ -614,7 +640,9 @@ public class GameEngineActivity extends BaseAppCompatActivity {
                 .setIcon(R.drawable.ic_mtrl_palette)
                 .setCheckable(true)
                 .setChecked(paletteVisible);
-        menu.add(4, 10, 9, R.string.game_engine_hierarchy_button)
+        menu.add(4, 11, 9, R.string.game_editor_properties)
+                .setIcon(R.drawable.ic_mtrl_tune);
+        menu.add(4, 10, 10, R.string.game_engine_hierarchy_button)
                 .setIcon(R.drawable.ic_mtrl_deployed_code);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -644,6 +672,11 @@ public class GameEngineActivity extends BaseAppCompatActivity {
                 case 9:
                     paletteVisible = !paletteVisible;
                     applyPaletteVisibility();
+                    return true;
+                case 11:
+                    gameStage.selectObject(null);
+                    gamePropertyPanel.updateSelection(null);
+                    setPropertyPanelVisible(true, true, true);
                     return true;
                 case 10:
                     openHierarchyDialog();
@@ -744,8 +777,16 @@ public class GameEngineActivity extends BaseAppCompatActivity {
             HashMap<String, Object> metadata = RecentProjectsRegistry.b(scId);
             ProjectWorkspaceManager loadedWorkspace =
                     new ProjectWorkspaceManager(appContext, WorkspacePathManager.d(scId), metadata);
-            GameProject loadedProject = GameProjectRepository.loadOrCreate(scId);
-            loadedProject.ensureInitialized(scId);
+            GameProjectRepository.LoadResult load = GameProjectRepository.open(scId);
+            GameProject loadedProject = load.project;
+            if (loadedProject == null) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    h();
+                    showOpenError();
+                });
+                return;
+            }
 
             GameScene initialScene = !TextUtils.isEmpty(pendingSceneId)
                     ? loadedProject.getSceneById(pendingSceneId)
@@ -773,7 +814,11 @@ public class GameEngineActivity extends BaseAppCompatActivity {
                         : projectName);
                 toolbar.setSubtitle(scId);
 
-                bindAllViewsToCurrentScene(null);
+                bindAllViewsToCurrentScene(restoredObjectId);
+                if (restoredViewport != null) gameStage.restoreViewport(restoredViewport);
+                restoredViewport = null;
+                restoredObjectId = null;
+                if (load.recoveredFromBackup) SketchwareUtil.toast(getString(R.string.game_editor_recovered));
                 updateBottomMenu();
 
                 if (currentTab != TAB_DESIGN) {
@@ -877,6 +922,9 @@ public class GameEngineActivity extends BaseAppCompatActivity {
 
             @Override
             public void onObjectsModified() {
+                gameStage.clearSceneHistory();
+                GameObjectBean selected = gameStage.getSelectedObject();
+                gameStage.selectObject(selected == null ? null : currentScene.findObjectById(selected.id));
                 gameStage.invalidate();
                 gamePropertyPanel.updateSelection(gameStage.getSelectedObject());
                 refreshEventsTabOnly();
@@ -929,7 +977,7 @@ public class GameEngineActivity extends BaseAppCompatActivity {
         }
         currentScene = scene;
         bindAllViewsToCurrentScene(null);
-        GameProjectRepository.save(scId, gameProject);
+        markGameModified();
     }
 
     private void openLogicEditor(
@@ -942,7 +990,7 @@ public class GameEngineActivity extends BaseAppCompatActivity {
         if (!projectLoaded || gameProject == null) {
             return;
         }
-        GameProjectRepository.save(scId, gameProject);
+        if (!saveGame()) return;
         String sceneId = currentScene != null ? currentScene.id : gameProject.startSceneId;
         Intent intent = GameLogicEditorActivity.createIntent(
                 this,
@@ -964,8 +1012,11 @@ public class GameEngineActivity extends BaseAppCompatActivity {
         GameObjectBean prevSelected = gameStage != null ? gameStage.getSelectedObject() : null;
         String prevObjId = prevSelected != null ? prevSelected.id : null;
 
-        GameProject reloaded = GameProjectRepository.loadOrCreate(scId);
-        reloaded.ensureInitialized(scId);
+        GameProject reloaded = GameProjectRepository.readExisting(scId);
+        if (reloaded == null) {
+            showOpenError();
+            return;
+        }
         gameProject = reloaded;
 
         GameScene nextScene = !TextUtils.isEmpty(prevSceneId) ? gameProject.getSceneById(prevSceneId) : null;
@@ -1032,12 +1083,42 @@ public class GameEngineActivity extends BaseAppCompatActivity {
         }
     }
 
+    private final GameProjectWriter writer = new GameProjectWriter();
+    private final Runnable pendingSave = () -> {
+        if (!projectLoaded || gameProject == null || isDestroyed() || isFinishing()) return;
+        writer.schedule(scId, gameProject, () -> {
+            if (!isDestroyed() && !isFinishing()) {
+                SketchwareUtil.toastError(getString(R.string.game_editor_save_error));
+            }
+        });
+    };
+    private String restoredObjectId;
+    private android.os.Bundle restoredViewport;
+
+    private boolean saveGame() {
+        gameStage.removeCallbacks(pendingSave);
+        if (!projectLoaded || gameProject == null) return false;
+        if (writer.flush(scId, gameProject)) return true;
+        SketchwareUtil.toastError(getString(R.string.game_editor_save_error));
+        return false;
+    }
+
+    private void showOpenError() {
+        if (isFinishing() || isDestroyed()) return;
+        projectLoaded = false;
+        new MaterialAlertDialogBuilder(this)
+                .setMessage(R.string.game_editor_open_error)
+                .setCancelable(false)
+                .setPositiveButton(R.string.game_editor_retry, (dialog, which) -> loadProjectAsync(false))
+                .setNegativeButton(R.string.game_editor_close, (dialog, which) -> finish())
+                .show();
+    }
+
     private void markGameModified() {
-        if (!projectLoaded || gameProject == null) {
-            return;
-        }
+        if (!projectLoaded || gameProject == null) return;
         invalidateOptionsMenu();
-        GameProjectRepository.save(scId, gameProject);
+        gameStage.removeCallbacks(pendingSave);
+        gameStage.postDelayed(pendingSave, 250L);
         refreshSceneLabel();
     }
 
@@ -1078,6 +1159,7 @@ public class GameEngineActivity extends BaseAppCompatActivity {
 
                     @Override
                     public void onProjectUpdated() {
+                        gameStage.clearAllHistory();
                         if (gameProject.scenes != null && !gameProject.scenes.isEmpty()
                                 && (currentScene == null || gameProject.getSceneById(currentScene.id) == null)) {
                             switchToScene(gameProject.getStartScene());
@@ -1110,6 +1192,7 @@ public class GameEngineActivity extends BaseAppCompatActivity {
 
                     @Override
                     public void onSceneUpdated() {
+                        gameStage.clearSceneHistory();
                         String selId = gameStage.getSelectedObject() != null
                                 ? gameStage.getSelectedObject().id : null;
                         bindAllViewsToCurrentScene(selId);
@@ -1118,13 +1201,127 @@ public class GameEngineActivity extends BaseAppCompatActivity {
                 });
     }
 
+    private void showProjectReport() {
+        if (!saveGame()) return;
+        GameProject snapshot = GameProjectRepository.readExisting(scId);
+        if (snapshot == null) {
+            SketchwareUtil.toastError(getString(R.string.game_editor_open_error));
+            return;
+        }
+        k();
+        ioExecutor.execute(() -> {
+            final GameProjectReport report;
+            try {
+                report = new GameProjectReport(getApplicationContext(), snapshot);
+            } catch (RuntimeException error) {
+                Log.e("GameEngine", "Could not read game references", error);
+                runOnUiThread(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    h();
+                    SketchwareUtil.toastError(getString(R.string.game_editor_report_error));
+                });
+                return;
+            }
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                h();
+                showReportEntries(report, false);
+            });
+        });
+    }
+
+    private void showReportEntries(GameProjectReport report, boolean usages) {
+        var entries = usages ? report.resources : report.issues;
+        MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle(usages ? R.string.game_editor_file_usage : R.string.game_editor_diagnostics)
+                .setNegativeButton(R.string.game_editor_close, null);
+        if (entries.isEmpty()) {
+            dialog.setMessage(R.string.game_editor_ok_links);
+        } else {
+            String[] rows = new String[entries.size()];
+            for (int i = 0; i < entries.size(); i++) rows[i] = entries.get(i).label();
+            dialog.setAdapter(new android.widget.ArrayAdapter<>(this,
+                    android.R.layout.simple_list_item_1, rows), (d, which) -> locateEntry(entries.get(which)));
+        }
+        if (!usages && !report.resources.isEmpty()) {
+            dialog.setNeutralButton(R.string.game_editor_file_usage, (d, w) -> showReportEntries(report, true));
+        }
+        dialog.show();
+    }
+
+    private void locateEntry(GameProjectReport.Entry entry) {
+        if (entry.sceneId() == null) {
+            openHierarchyDialog();
+            return;
+        }
+        GameScene scene = gameProject.getSceneById(entry.sceneId());
+        if (scene == null) {
+            SketchwareUtil.toastError(getString(R.string.game_editor_changed));
+            return;
+        }
+        if (currentScene != scene) switchToScene(scene);
+        GameObjectBean object = entry.objectId() == null ? null : scene.findObjectById(entry.objectId());
+        if (entry.eventId() != null) {
+            viewPager.setCurrentItem(TAB_EVENT, false);
+            for (GameScriptNode event : scene.scripts) {
+                if (event != null && entry.eventId().equals(event.id)) {
+                    if (entry.objectId() != null && object == null) {
+                        gameEventsView.chooseEventTarget(event);
+                    } else {
+                        openLogicEditor(object, event.eventType, event.eventParam, formatTargetTitle(object),
+                                formatEventTitle(event.eventType, event.eventParam));
+                    }
+                    return;
+                }
+            }
+            SketchwareUtil.toastError(getString(R.string.game_editor_changed));
+            return;
+        }
+        viewPager.setCurrentItem(TAB_DESIGN, false);
+        gameStage.selectObject(object);
+        setPropertyPanelVisible(true, true, true);
+    }
+
+    private void showBackup() {
+        if (!saveGame()) return;
+        GameProject previous = GameProjectRepository.readBackup(scId);
+        if (previous == null) {
+            SketchwareUtil.toast(getString(R.string.game_editor_backup_empty));
+            return;
+        }
+        int objects = 0, events = 0;
+        for (GameScene scene : previous.scenes) {
+            objects += scene.objects.size();
+            events += scene.scripts.size();
+        }
+        long modified = GameProjectRepository.getBackupFile(GameProjectRepository.getGameProjectFile(scId)).lastModified();
+        String date = java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(modified));
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.game_editor_backup)
+                .setMessage(getString(R.string.game_editor_backup_info, date, previous.scenes.size(), objects, events))
+                .setNegativeButton(R.string.game_editor_cancel, null)
+                .setPositiveButton(R.string.game_editor_restore, (dialog, which) -> {
+                    if (!writer.flush(scId, previous)) {
+                        SketchwareUtil.toastError(getString(R.string.game_editor_save_error));
+                        return;
+                    }
+                    gameProject = previous;
+                    gameStage.clearAllHistory();
+                    currentScene = previous.getStartScene();
+                    bindAllViewsToCurrentScene(null);
+                    gameStage.resetCameraView();
+                }).show();
+    }
+
     private void openEngineSettingsDialog() {
         if (!projectLoaded || gameProject == null) {
             return;
         }
         GameHierarchyDialog.showEngineSettingsDialog(this, gameProject, () -> {
             if (currentScene != null) {
+                GameObjectBean selected = gameStage.getSelectedObject();
                 gameStage.setScene(currentScene);
+                gameStage.selectObject(selected);
                 gameStage.resetCameraView();
             }
             gamePropertyPanel.updateSelection(gameStage.getSelectedObject());
@@ -1133,15 +1330,15 @@ public class GameEngineActivity extends BaseAppCompatActivity {
     }
 
     private void launchPlayPreview() {
-        if (!projectLoaded || gameProject == null) {
-            return;
-        }
-        GameProjectRepository.save(scId, gameProject);
-        Intent intent = new Intent(getApplicationContext(), GamePreviewActivity.class);
+        launchPlayPreview(false);
+    }
+
+    private void launchPlayPreview(boolean fromStart) {
+        if (!saveGame()) return;
+        Intent intent = new Intent(this, GamePreviewActivity.class);
         intent.putExtra(GamePreviewActivity.EXTRA_SC_ID, scId);
-        if (currentScene != null && !TextUtils.isEmpty(currentScene.id)) {
-            intent.putExtra(GamePreviewActivity.EXTRA_SCENE_ID, currentScene.id);
-        }
+        intent.putExtra(GamePreviewActivity.EXTRA_SCENE_ID, fromStart || currentScene == null
+                ? gameProject.startSceneId : currentScene.id);
         startActivity(intent);
     }
 
@@ -1163,7 +1360,10 @@ public class GameEngineActivity extends BaseAppCompatActivity {
 
     private void saveSketchwareRegistriesAsync(boolean showToast) {
         ioExecutor.execute(() -> {
-            persistSketchwareManagers();
+            if (!persistSketchwareManagers()) {
+                runOnUiThread(() -> SketchwareUtil.toastError(getString(R.string.game_editor_save_error)));
+                return;
+            }
             if (showToast && !isFinishing() && !isDestroyed()) {
                 runOnUiThread(() ->
                         SketchwareUtil.toast(getString(R.string.common_message_complete_save)));
@@ -1176,17 +1376,18 @@ public class GameEngineActivity extends BaseAppCompatActivity {
             k();
         }
         ioExecutor.execute(() -> {
-            persistSketchwareManagers();
+            boolean saved = persistSketchwareManagers();
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
                     h();
-                    finish();
+                    if (saved) finish();
+                    else SketchwareUtil.toastError(getString(R.string.game_editor_save_error));
                 }
             });
         });
     }
 
-    private void persistSketchwareManagers() {
+    private synchronized boolean persistSketchwareManagers() {
         try {
             ProjectResourceManager resMgr = ProjectDataManagerRegistry.d(scId);
             if (resMgr != null) {
@@ -1205,7 +1406,10 @@ public class GameEngineActivity extends BaseAppCompatActivity {
             if (libMgr != null) {
                 libMgr.l();
             }
-        } catch (Throwable ignored) {
+            return true;
+        } catch (Exception error) {
+            Log.e("GameEngine", "Failed to save project registries", error);
+            return false;
         }
     }
 
@@ -1239,6 +1443,10 @@ public class GameEngineActivity extends BaseAppCompatActivity {
     }
 
     private void startApkBuild() {
+        startApkBuild(false);
+    }
+
+    private void startApkBuild(boolean debugHitboxes) {
         if (!projectLoaded || gameProject == null) {
             return;
         }
@@ -1246,7 +1454,14 @@ public class GameEngineActivity extends BaseAppCompatActivity {
             SketchwareUtil.toast("Build is already in progress.");
             return;
         }
-        BuildGameApkTask task = new BuildGameApkTask();
+        if (!saveGame()) return;
+        GameProject snapshot = GameProjectRepository.readExisting(scId);
+        if (snapshot == null) {
+            SketchwareUtil.toastError(getString(R.string.game_editor_open_error));
+            return;
+        }
+        snapshot.showDebugHitboxes = debugHitboxes;
+        BuildGameApkTask task = new BuildGameApkTask(snapshot);
         currentBuildTask = task;
         task.execute();
     }
@@ -1315,12 +1530,36 @@ public class GameEngineActivity extends BaseAppCompatActivity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private class GamePagerAdapter extends PagerAdapter {
-        private final String[] labels = new String[]{
-                getString(R.string.design_tab_title_view),
-                getString(R.string.design_tab_title_event),
-                "Objects"
-        };
+    /** Restored fragments always obtain the workspace from their current host. */
+    public static final class GamePageFragment extends Fragment {
+        private static final String ARG_PAGE = "game_page";
+
+        static GamePageFragment create(int page) {
+            GamePageFragment fragment = new GamePageFragment();
+            Bundle args = new Bundle();
+            args.putInt(ARG_PAGE, page);
+            fragment.setArguments(args);
+            return fragment;
+        }
+
+        @NonNull
+        @Override
+        public View onCreateView(@NonNull android.view.LayoutInflater inflater,
+                                 @Nullable ViewGroup container, @Nullable Bundle state) {
+            GameEngineActivity host = (GameEngineActivity) requireActivity();
+            return switch (requireArguments().getInt(ARG_PAGE)) {
+                case TAB_DESIGN -> host.designPageContainer;
+                case TAB_EVENT -> host.gameEventsView;
+                case TAB_COMPONENT -> host.gameObjectsTabView;
+                default -> throw new IllegalArgumentException("Unknown game page");
+            };
+        }
+    }
+
+    private class GamePagerAdapter extends FragmentPagerAdapter {
+        GamePagerAdapter() {
+            super(GameEngineActivity.this.getSupportFragmentManager(), BEHAVIOR_RESUME_ONLY_CURRENT_FRAGMENT);
+        }
 
         @Override
         public int getCount() {
@@ -1328,44 +1567,28 @@ public class GameEngineActivity extends BaseAppCompatActivity {
         }
 
         @Override
-        public boolean isViewFromObject(@NonNull View view, @NonNull Object object) {
-            return view == object;
-        }
-
-        @Override
         public CharSequence getPageTitle(int position) {
-            return labels[position];
+            return getString(switch (position) {
+                case TAB_DESIGN -> R.string.design_tab_title_view;
+                case TAB_EVENT -> R.string.design_tab_title_event;
+                default -> R.string.game_editor_objects;
+            });
         }
 
         @NonNull
         @Override
-        public Object instantiateItem(@NonNull ViewGroup container, int position) {
-            View page;
-            if (position == TAB_DESIGN) {
-                page = designPageContainer;
-            } else if (position == TAB_EVENT) {
-                page = gameEventsView;
-            } else {
-                page = gameObjectsTabView;
-            }
-            if (page.getParent() instanceof ViewGroup parent) {
-                parent.removeView(page);
-            }
-            container.addView(page, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT));
-            return page;
-        }
-
-        @Override
-        public void destroyItem(@NonNull ViewGroup container, int position, @NonNull Object object) {
-            if (object instanceof View view) {
-                container.removeView(view);
-            }
+        public Fragment getItem(int position) {
+            return GamePageFragment.create(position);
         }
     }
 
     private class BuildGameApkTask implements BuildProgressReceiver {
+
+        private final GameProject snapshot;
+
+        BuildGameApkTask(GameProject snapshot) {
+            this.snapshot = snapshot;
+        }
 
         volatile boolean canceled = false;
         volatile boolean isBuildFinished = false;
@@ -1405,8 +1628,9 @@ public class GameEngineActivity extends BaseAppCompatActivity {
             final Context appContext = getApplicationContext();
             try {
                 onProgress("Saving 2D project...", 1);
-                GameProjectRepository.save(scId, gameProject);
-                persistSketchwareManagers();
+                if (!persistSketchwareManagers()) {
+                    throw new IllegalStateException(getString(R.string.game_editor_save_error));
+                }
                 if (canceled) {
                     finishCancelled();
                     return;
@@ -1464,7 +1688,7 @@ public class GameEngineActivity extends BaseAppCompatActivity {
                 targetWorkspace.e();
 
                 onProgress("Injecting 2D runtime...", 4);
-                GameApkSourceGenerator.injectGameRuntimeIntoWorkspace(scId, targetWorkspace, gameProject);
+                GameApkSourceGenerator.injectGameRuntimeIntoWorkspace(scId, targetWorkspace, snapshot);
                 if (canceled) {
                     finishCancelled();
                     return;

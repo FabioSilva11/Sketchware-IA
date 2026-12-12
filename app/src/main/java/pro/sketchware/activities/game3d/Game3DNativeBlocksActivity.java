@@ -64,13 +64,13 @@ import pro.sketchware.editor.BlockView;
 
 /** Adapts Sketchware's native logic workspace to the typed, event-connected 3D program. */
 public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
-    public static final String EXTRA_PROGRAM = "program", EXTRA_OBJECTS = "objects", EXTRA_EVENT = "event";
-    public static final String EXTRA_SCENES = "game3d_block_scenes";
+    public static final String EXTRA_EVENT = "event";
+    private String transfer;
     public static final String EXTRA_CHARACTER_ID = "character_id";
     public static final String EXTRA_DRAFT_PROJECT = "draft_project", EXTRA_DRAFT_SCENE = "draft_scene";
     public static final String EXTRA_DRAFT_BASE = "draft_base", EXTRA_DRAFT_GENERATION = "draft_generation";
     private static final String DRAFT = "3d_workbench_native_block_draft";
-    private static final int MAX_TRANSFER = 180_000, MAX_OBJECT_SUMMARY = 60_000, MAX_SCENE_SUMMARY = 16_384;
+    private static final int MAX_BUNDLE_DRAFT = 60_000;
     private static final long CHECKPOINT_DEBOUNCE_MS = 350L, CHECKPOINT_PAUSE_WAIT_MS = 150L;
     private static final int NONE = -1, MAX_EDITABLE = 384;
     private static final Gson GSON = new Gson();
@@ -129,17 +129,13 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
         }
         Game3DBlockAstCodec.Workspace draft;
         try {
-            String json = getIntent().getStringExtra(EXTRA_PROGRAM);
-            String rawObjects = getIntent().getStringExtra(EXTRA_OBJECTS);
-            if (json != null && json.length() > MAX_TRANSFER
-                    || rawObjects != null && rawObjects.length() > MAX_OBJECT_SUMMARY) {
-                throw new IllegalArgumentException("Área de blocos grande demais.");
-            }
-            originalProgram = json == null ? new JsonObject() : JsonParser.parseString(json).getAsJsonObject();
+            transfer = getIntent().getStringExtra(Game3DBlockTransfer.EXTRA);
+            JsonObject input = JsonParser.parseString(Game3DBlockTransfer.read(this, transfer, false))
+                    .getAsJsonObject();
+            originalProgram = input.getAsJsonObject("program");
             original = Game3DBlockAstCodec.decode(originalProgram);
-            readObjectNames(rawObjects);
-            readSceneNames(getIntent().getStringExtra(EXTRA_SCENES),
-                    getIntent().getIntExtra(EXTRA_DRAFT_SCENE, 0));
+            readObjectNames(input.get("objects").toString());
+            readSceneNames(input.get("scenes").toString(), getIntent().getIntExtra(EXTRA_DRAFT_SCENE, 0));
         } catch (RuntimeException invalid) {
             toast("Não foi possível abrir os blocos desta cena.");
             finish();
@@ -335,7 +331,6 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
 
     private void readSceneNames(String json, int currentScene) {
         if (json == null) return;
-        if (json.length() > MAX_SCENE_SUMMARY) throw new IllegalArgumentException("Lista de cenas grande demais.");
         var rows = JsonParser.parseString(json).getAsJsonArray();
         if (rows.size() > Game3DSceneCollection.MAX_SCENES) throw new IllegalArgumentException("Lista de cenas inválida.");
         for (var row : rows) {
@@ -980,14 +975,12 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
 
     private void finishWithWorkspace(JsonObject program) {
         String serialized = program.toString();
-        if (serialized.length() > MAX_TRANSFER) {
-            throw new IllegalArgumentException("Área de blocos grande demais.");
-        }
+        Game3DBlockTransfer.write(this, transfer, true, serialized);
         closingWorkspace = true;
         ui.removeCallbacks(checkpointDebounce);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
         checkpointAsync(generation -> {
-            var result = new Intent().putExtra(EXTRA_PROGRAM, serialized);
+            var result = new Intent().putExtra(Game3DBlockTransfer.EXTRA, transfer);
             if (generation != null) result.putExtra(EXTRA_DRAFT_GENERATION, generation);
             setResult(RESULT_OK, result);
             finish();
@@ -1094,7 +1087,8 @@ public final class Game3DNativeBlocksActivity extends BaseAppCompatActivity {
     @Override protected void onSaveInstanceState(@NonNull Bundle state) {
         if (pane != null) {
             clearDrag(true);
-            state.putString(DRAFT, GSON.toJson(snapshot()));
+            String fallback = GSON.toJson(snapshot());
+            if (fallback.length() <= MAX_BUNDLE_DRAFT) state.putString(DRAFT, fallback);
             state.putBoolean("draft_pending", checkpointRevision > checkedRevision);
 
         }

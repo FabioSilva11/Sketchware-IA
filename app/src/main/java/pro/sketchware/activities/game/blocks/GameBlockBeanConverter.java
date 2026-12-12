@@ -37,6 +37,64 @@ public final class GameBlockBeanConverter {
     private GameBlockBeanConverter() {
     }
 
+    // Native beans encode a child as "@<id>". Escape text only inside the transient
+    // pane snapshot so a literal typed after an ID was allocated cannot become a link.
+    public static BlockBean snapshotBean(BlockView block) {
+        BlockBean bean = block.getBean().clone();
+        for (int i = 0; i < block.V.size() && i < bean.parameters.size(); i++) {
+            String value = bean.parameters.get(i);
+            if (block.V.get(i) instanceof BlockMenuItem && value != null && value.startsWith("@")) {
+                bean.parameters.set(i, "@" + value);
+            }
+        }
+        return bean;
+    }
+
+    private static String literal(String value) {
+        return value != null && value.startsWith("@@") ? value.substring(1) : value;
+    }
+
+    public static ArrayList<BlockBean> snapshotChain(BlockView top) {
+        ArrayList<BlockBean> beans = new ArrayList<>();
+        if (top != null) {
+            for (BlockView block : top.getAllChildren()) beans.add(snapshotBean(block));
+        }
+        return beans;
+    }
+
+    /** Check ownership before invoking the native recursive traversal. */
+    public static boolean validConnections(BlockPane pane) {
+        BlockView root = pane.getRoot();
+        if (root == null) return false;
+        Map<Integer, BlockView> nodes = new HashMap<>();
+        java.util.ArrayDeque<BlockView> pending = new java.util.ArrayDeque<>();
+        for (int i = 0; i < pane.getChildCount(); i++) {
+            if (!(pane.getChildAt(i) instanceof BlockView block)) continue;
+            if (!(block.getTag() instanceof Integer id) || id < 0 || nodes.put(id, block) != null) return false;
+            if (block == root || block.E == null) pending.add(block);
+        }
+        Set<BlockView> seen = new HashSet<>();
+        while (!pending.isEmpty()) {
+            BlockView block = pending.removeFirst();
+            if (!seen.add(block)) return false;
+            if ((block.ia >= 0 && !block.b()) || (block.ja >= 0 && !block.c())) return false;
+            if (block != root && block.ea) return false;
+            for (int id : new int[]{block.ha, block.ia, block.ja}) {
+                if (id == -1) continue;
+                BlockView child = nodes.get(id);
+                if (child == null || child == root || child.fa || child.E != block) return false;
+                pending.add(child);
+            }
+            if (block.V == null) continue;
+            for (View slot : block.V) {
+                if (!(slot instanceof BlockView child)) continue;
+                if (nodes.get(child.getTag()) != child || child.E != block || child == root || !child.fa) return false;
+                pending.add(child);
+            }
+        }
+        return seen.contains(root) && seen.size() == nodes.size();
+    }
+
     private static boolean isEmpty(@Nullable String s) {
         return s == null || s.isEmpty();
     }
@@ -103,7 +161,8 @@ public final class GameBlockBeanConverter {
                                                 @Nullable List<GameBlockItem> rootChain,
                                                 int minStartId) {
         ConversionResult result = new ConversionResult();
-        int safeStart = Math.max(Math.max(10, minStartId), findMaxLiteralAtRef(rootChain) + 1);
+        int safeStart = Math.max(10, minStartId);
+        if (context == null) safeStart = Math.max(safeStart, findMaxLiteralAtRef(rootChain) + 1);
         int[] nextId = new int[]{safeStart};
         if (rootChain != null && !rootChain.isEmpty()) {
             result.rootNextId = emitChain(context, rootChain, result.beans, nextId);
@@ -187,7 +246,7 @@ public final class GameBlockBeanConverter {
                     } else if (def != null && def.defaultParams != null && p < def.defaultParams.length) {
                         val = def.defaultParams[p];
                     }
-                    params.add(val);
+                    params.add(context != null && val != null && val.startsWith("@") ? "@" + val : val);
                 }
             }
         }
@@ -281,7 +340,7 @@ public final class GameBlockBeanConverter {
                     if (child != null && child != parent && slot instanceof BlockCanvasView) {
                         parent.a((BlockCanvasView) slot, child);
                     } else if (slot instanceof BlockMenuItem) {
-                        ((BlockMenuItem) slot).setArgValue(val != null ? val : "");
+                        ((BlockMenuItem) slot).setArgValue(val != null ? literal(val) : "");
                     }
                 }
             }
@@ -406,9 +465,31 @@ public final class GameBlockBeanConverter {
         if (root == null || root.ha < 0) {
             return new ArrayList<>();
         }
-        @SuppressWarnings("unchecked")
-        ArrayList<BlockBean> flat = pane.getBlocks();
-        return fromBlockBeans(flat, root.ha);
+        return readPaneChain(pane.a(root.ha), root.ha);
+    }
+
+    private static ArrayList<GameBlockItem> readPaneChain(BlockView top, int id) {
+        ArrayList<GameBlockItem> chain = fromBlockBeans(snapshotChain(top), id);
+        decodePaneText(chain);
+        for (GameBlockItem block : chain) GameBlockCatalog.syncNestedExpressions(block);
+        return chain;
+    }
+
+    private static void decodePaneText(List<GameBlockItem> chain) {
+        if (chain == null) return;
+        for (GameBlockItem item : chain) {
+            if (item == null) continue;
+            if (!"getVar".equals(item.opCode)) {
+                for (int i = 0; i < item.parameters.size(); i++) {
+                    if (item.getParamBlock(i) == null) {
+                        item.parameters.set(i, literal(item.parameters.get(i)));
+                    }
+                }
+            }
+            decodePaneText(item.paramBlocks);
+            decodePaneText(item.subStack1);
+            decodePaneText(item.subStack2);
+        }
     }
 
     /**
@@ -433,18 +514,7 @@ public final class GameBlockBeanConverter {
             } catch (Exception e) {
                 continue;
             }
-            @SuppressWarnings("unchecked")
-            ArrayList<BlockView> sub = bv.getAllChildren();
-            if (sub == null || sub.isEmpty()) {
-                continue;
-            }
-            ArrayList<BlockBean> subBeans = new ArrayList<>(sub.size());
-            for (BlockView sb : sub) {
-                if (sb != null && sb.getBean() != null) {
-                    subBeans.add(sb.getBean().clone());
-                }
-            }
-            ArrayList<GameBlockItem> converted = fromBlockBeans(subBeans, topId);
+            ArrayList<GameBlockItem> converted = readPaneChain(bv, topId);
             if (!converted.isEmpty()) {
                 converted.get(0).freeX = Math.max(0, Math.round(bv.getX()));
                 converted.get(0).freeY = Math.max(0, Math.round(bv.getY()));

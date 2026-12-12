@@ -139,6 +139,7 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
     @Nullable
     private GameScriptNode currentScript;
     private boolean hasUnsavedChanges = false;
+    private final GameProjectWriter writer = new GameProjectWriter();
 
     // Native LogicEditorActivity views
     private View rootLayout;
@@ -235,11 +236,16 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
             return;
         }
 
-        gameProject = GameProjectRepository.loadOrCreate(scId);
+        gameProject = GameProjectRepository.readExisting(scId);
+        if (gameProject == null) {
+            Toast.makeText(this, R.string.game_editor_open_error, Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
         gameProject.ensureInitialized(scId);
 
         currentScene = !TextUtils.isEmpty(sceneId) ? gameProject.getSceneById(sceneId) : null;
-        if (currentScene == null) {
+        if (TextUtils.isEmpty(sceneId)) {
             currentScene = gameProject.getStartScene();
         }
         if (currentScene == null) {
@@ -253,8 +259,11 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
                 || GameScriptNode.SCENE_TARGET_ID.equals(targetObjectId))
                 ? null
                 : currentScene.findObjectById(targetObjectId);
-        if (targetObject == null && !GameScriptNode.SCENE_TARGET_ID.equals(targetObjectId)) {
-            targetObjectId = GameScriptNode.SCENE_TARGET_ID;
+        if (targetObject == null && !TextUtils.isEmpty(targetObjectId)
+                && !GameScriptNode.SCENE_TARGET_ID.equals(targetObjectId)) {
+            Toast.makeText(this, R.string.game_editor_missing_target, Toast.LENGTH_LONG).show();
+            finish();
+            return;
         }
 
         resolveCurrentScript();
@@ -373,12 +382,14 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
             blockPane.getRoot().setOnTouchListener(this);
         }
 
-        List<GameBlockItem> initialBlocks = currentScript != null ? currentScript.blocks : null;
+        GameScriptNode display = currentScript == null ? null : currentScript.copy();
+        gameProject.mapScriptDestinations(display, true);
+        List<GameBlockItem> initialBlocks = display == null ? null : display.blocks;
         GameBlockBeanConverter.ConversionResult conv =
                 GameBlockBeanConverter.toBlockBeans(this, initialBlocks);
         GameBlockBeanConverter.populatePane(this, blockPane, conv.beans, conv.rootNextId, this);
-        if (currentScript != null && currentScript.floatingStacks != null && !currentScript.floatingStacks.isEmpty()) {
-            GameBlockBeanConverter.populateFloatingStacks(this, blockPane, currentScript.floatingStacks, this);
+        if (display != null && !display.floatingStacks.isEmpty()) {
+            GameBlockBeanConverter.populateFloatingStacks(this, blockPane, display.floatingStacks, this);
         }
         undoStack.clear();
         redoStack.clear();
@@ -844,7 +855,7 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
         List<BlockBean> sourceBeans = new ArrayList<>();
         Map<Integer, Integer> idRemap = new HashMap<>();
         for (BlockView child : children) {
-            BlockBean b = child.getBean().clone();
+            BlockBean b = GameBlockBeanConverter.snapshotBean(child);
             try {
                 int oldId = Integer.parseInt(b.id);
                 int newId = blockPane.g++;
@@ -1846,8 +1857,7 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
             String initVal = valueBinding.edInput.getText() != null
                     ? valueBinding.edInput.getText().toString().trim() : "";
             gameProject.globalVariables.put(name, TextUtils.isEmpty(initVal) ? "0" : initVal);
-            hasUnsavedChanges = true;
-            saveProjectSafely();
+            scheduleSave();
             showCategory(selectedCategoryIndex);
             dialog.dismiss();
         }));
@@ -1886,8 +1896,7 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
             }
             if (gameProject != null && gameProject.globalVariables != null) {
                 gameProject.globalVariables.remove(targetName);
-                hasUnsavedChanges = true;
-                saveProjectSafely();
+                scheduleSave();
                 showCategory(selectedCategoryIndex);
             }
             dialog.dismiss();
@@ -1901,11 +1910,14 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
         }
         Pattern tokenPattern = Pattern.compile("\\b" + Pattern.quote(varName) + "\\b");
         String braceRef = "{" + varName + "}";
+        List<List<GameScriptNode>> sources = new ArrayList<>();
+        sources.add(gameProject.prefabScripts);
         for (GameScene s : gameProject.scenes) {
-            if (s == null || s.scripts == null) {
-                continue;
-            }
-            for (GameScriptNode node : s.scripts) {
+            if (s != null) sources.add(s.scripts);
+        }
+        for (List<GameScriptNode> scripts : sources) {
+            if (scripts == null) continue;
+            for (GameScriptNode node : scripts) {
                 if (node == null) {
                     continue;
                 }
@@ -2096,9 +2108,18 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String next = binding.edInput.getText() != null
                     ? binding.edInput.getText().toString().trim() : "";
-            if (TextUtils.isEmpty(next)) {
+            if (TextUtils.isEmpty(next) && GameScriptNode.EVENT_MESSAGE.equals(eventType)) {
                 binding.tiInput.setError("Enter a value");
                 return;
+            }
+            for (GameScriptNode other : currentScene.scripts) {
+                if (other != null && other != currentScript
+                        && TextUtils.equals(targetObjectId, other.targetObjectId)
+                        && TextUtils.equals(eventType, other.eventType)
+                        && next.equalsIgnoreCase(other.eventParam)) {
+                    binding.tiInput.setError(getString(R.string.game_editor_event_taken));
+                    return;
+                }
             }
             preDragSnapshot = captureSnapshot();
             eventParam = next;
@@ -2129,6 +2150,7 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
     }
 
     private static final class PaneSnapshot {
+        String eventParam;
         int rootNextId = -1;
         final List<BlockBean> rootBeans = new ArrayList<>();
         final List<FloatingStackSnapshot> floating = new ArrayList<>();
@@ -2136,15 +2158,12 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
 
     private PaneSnapshot captureSnapshot() {
         PaneSnapshot snap = new PaneSnapshot();
+        snap.eventParam = eventParam;
         BlockView root = blockPane.getRoot();
         snap.rootNextId = root != null ? root.ha : -1;
 
-        @SuppressWarnings("unchecked")
-        ArrayList<BlockBean> rootList = blockPane.getBlocks();
-        if (rootList != null) {
-            for (BlockBean b : rootList) {
-                snap.rootBeans.add(b.clone());
-            }
+        if (snap.rootNextId >= 0) {
+            snap.rootBeans.addAll(GameBlockBeanConverter.snapshotChain(blockPane.a(snap.rootNextId)));
         }
 
         for (int i = 0; i < blockPane.getChildCount(); i++) {
@@ -2168,7 +2187,7 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
             ArrayList<BlockView> sub = bv.getAllChildren();
             if (sub != null) {
                 for (BlockView sb : sub) {
-                    f.beans.add(sb.getBean().clone());
+                    f.beans.add(GameBlockBeanConverter.snapshotBean(sb));
                 }
             }
             if (!f.beans.isEmpty()) {
@@ -2179,6 +2198,12 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
     }
 
     private void recordHistoryCommit() {
+        if (!GameBlockBeanConverter.validConnections(blockPane)) {
+            if (preDragSnapshot != null) restoreSnapshot(preDragSnapshot);
+            preDragSnapshot = null;
+            Toast.makeText(this, R.string.game_editor_connections, Toast.LENGTH_LONG).show();
+            return;
+        }
         if (preDragSnapshot != null) {
             undoStack.push(preDragSnapshot);
             while (undoStack.size() > MAX_UNDO_HISTORY) {
@@ -2188,8 +2213,7 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
             preDragSnapshot = null;
         }
         syncCurrentScriptFromPane();
-        hasUnsavedChanges = true;
-        saveProjectSafely();
+        scheduleSave();
         invalidateOptionsMenu();
     }
 
@@ -2201,8 +2225,7 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
         PaneSnapshot target = undoStack.pop();
         restoreSnapshot(target);
         syncCurrentScriptFromPane();
-        hasUnsavedChanges = true;
-        saveProjectSafely();
+        scheduleSave();
         invalidateOptionsMenu();
     }
 
@@ -2214,13 +2237,18 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
         PaneSnapshot target = redoStack.pop();
         restoreSnapshot(target);
         syncCurrentScriptFromPane();
-        hasUnsavedChanges = true;
-        saveProjectSafely();
+        scheduleSave();
         invalidateOptionsMenu();
     }
 
     private void restoreSnapshot(@NonNull PaneSnapshot snap) {
         BlockView root = blockPane.getRoot();
+        if (!TextUtils.equals(eventParam, snap.eventParam)) {
+            eventParam = snap.eventParam;
+            if (currentScript != null) currentScript.eventParam = eventParam;
+            if (root != null) root.setSpec(buildHatTitle());
+            toolbar.setSubtitle(buildDefaultSubtitle(eventType, eventParam));
+        }
         for (int i = blockPane.getChildCount() - 1; i >= 0; i--) {
             View child = blockPane.getChildAt(i);
             if (child instanceof BlockView && child != root) {
@@ -2255,12 +2283,17 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
         }
     }
 
+    private boolean invalidConnections;
+
     private void syncCurrentScriptFromPane() {
-        if (currentScript == null || blockPane == null) {
-            return;
-        }
-        currentScript.blocks = GameBlockBeanConverter.fromBlockPane(blockPane);
-        currentScript.floatingStacks = GameBlockBeanConverter.extractFloatingStacksFromPane(blockPane);
+        if (currentScript == null || blockPane == null) return;
+        invalidConnections = !GameBlockBeanConverter.validConnections(blockPane);
+        if (invalidConnections) return;
+        ArrayList<GameBlockItem> connected = GameBlockBeanConverter.fromBlockPane(blockPane);
+        ArrayList<ArrayList<GameBlockItem>> detached = GameBlockBeanConverter.extractFloatingStacksFromPane(blockPane);
+        currentScript.blocks = connected;
+        currentScript.floatingStacks = detached;
+        gameProject.mapScriptDestinations(currentScript, false);
     }
 
     /**
@@ -2409,9 +2442,6 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
                     setPaletteOpen(false, true);
                     return;
                 }
-                syncCurrentScriptFromPane();
-                saveProjectSafely();
-                setResult(RESULT_OK);
                 finish();
             }
         });
@@ -2467,7 +2497,7 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
 
     private void launchPlayPreview() {
         syncCurrentScriptFromPane();
-        saveProjectSafely();
+        if (!saveProjectSafely()) return;
         Intent intent = new Intent(getApplicationContext(), GamePreviewActivity.class);
         intent.putExtra(GamePreviewActivity.EXTRA_SC_ID, scId);
         if (!TextUtils.isEmpty(sceneId)) {
@@ -2531,30 +2561,51 @@ public class GameLogicEditorActivity extends BaseAppCompatActivity implements Vi
         }
     }
 
-    private void saveProjectSafely() {
-        if (gameProject == null || TextUtils.isEmpty(scId)) {
-            return;
+    private void scheduleSave() {
+        hasUnsavedChanges = true;
+        if (invalidConnections || gameProject == null) return;
+        writer.schedule(scId, gameProject, () -> {
+            if (!isFinishing() && !isDestroyed()) {
+                Toast.makeText(this, R.string.game_editor_save_error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private boolean saveProjectSafely() {
+        if (gameProject == null || blockPane == null || TextUtils.isEmpty(scId)) return false;
+        if (invalidConnections) {
+            setResult(RESULT_CANCELED);
+            Toast.makeText(this, R.string.game_editor_connections, Toast.LENGTH_LONG).show();
+            return false;
         }
-        if (currentScene != null && currentScene.scripts == null) {
-            currentScene.scripts = new ArrayList<>();
+        if (!writer.flush(scId, gameProject)) {
+            hasUnsavedChanges = true;
+            setResult(RESULT_CANCELED);
+            Toast.makeText(this, R.string.game_editor_save_error, Toast.LENGTH_LONG).show();
+            return false;
         }
-        GameProjectRepository.save(scId, gameProject);
-        if (hasUnsavedChanges) {
-            setResult(RESULT_OK);
-        }
+        hasUnsavedChanges = false;
+        setResult(RESULT_OK);
+        return true;
     }
 
     @Override
     public void onPause() {
-        syncCurrentScriptFromPane();
-        saveProjectSafely();
+        if (isDragging) cancelBlockDrag();
+        if (!isFinishing() && blockPane != null) {
+            syncCurrentScriptFromPane();
+            saveProjectSafely();
+        }
         super.onPause();
     }
 
     @Override
     public void finish() {
-        syncCurrentScriptFromPane();
-        saveProjectSafely();
+        if (isDragging) cancelBlockDrag();
+        if (blockPane != null && gameProject != null) {
+            syncCurrentScriptFromPane();
+            if (!saveProjectSafely()) return;
+        }
         super.finish();
     }
 

@@ -35,6 +35,8 @@ import pro.sketchware.utility.SketchwareUtil;
  */
 public class GamePaletteView extends LinearLayout {
 
+    record PaletteDrag(String type) {}
+
     public interface PaletteListener {
         void onQuickAddObject(String type);
     }
@@ -254,6 +256,7 @@ public class GamePaletteView extends LinearLayout {
         final int touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         final float[] downPos = new float[2];
         final boolean[] dragStarted = new boolean[1];
+        final boolean[] scrolling = new boolean[1];
         final Runnable longPressDrag = () -> {
             if (!dragStarted[0]) {
                 dragStarted[0] = true;
@@ -267,6 +270,7 @@ public class GamePaletteView extends LinearLayout {
                     downPos[0] = event.getX();
                     downPos[1] = event.getY();
                     dragStarted[0] = false;
+                    scrolling[0] = false;
                     // Prevent ancestor ViewPager from stealing horizontal drag gestures out of the palette
                     ViewParent paletteParent = GamePaletteView.this.getParent();
                     if (paletteParent != null) {
@@ -277,15 +281,18 @@ public class GamePaletteView extends LinearLayout {
                     return false;
                 }
                 case MotionEvent.ACTION_MOVE -> {
+                    if (scrolling[0]) return true;
                     if (!dragStarted[0]) {
                         float dx = event.getX() - downPos[0];
                         float dy = event.getY() - downPos[1];
                         float absDx = Math.abs(dx);
                         float absDy = Math.abs(dy);
                         // Allow vertical scrolling only for mostly-vertical swipes; diagonal drags toward stage initiate drag.
-                        if (absDy > touchSlop * 1.15f && absDx < absDy * 0.45f) {
+                        if (absDy > touchSlop && absDy > absDx) {
                             v.removeCallbacks(longPressDrag);
-                            return false;
+                            scrolling[0] = true;
+                            v.setPressed(false);
+                            return true;
                         }
                         if (absDx > touchSlop * 0.7f && absDx >= absDy * 0.45f) {
                             v.removeCallbacks(longPressDrag);
@@ -302,7 +309,11 @@ public class GamePaletteView extends LinearLayout {
                     if (paletteParent != null) {
                         paletteParent.requestDisallowInterceptTouchEvent(false);
                     }
-                    return dragStarted[0];
+                    if (dragStarted[0] || scrolling[0]) {
+                        v.setPressed(false);
+                        return true;
+                    }
+                    return false;
                 }
                 default -> {
                     return false;
@@ -324,7 +335,7 @@ public class GamePaletteView extends LinearLayout {
         view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         ClipData data = ClipData.newPlainText("game_palette_type", type);
         View.DragShadowBuilder shadow = new View.DragShadowBuilder(view);
-        view.startDragAndDrop(data, shadow, type, 0);
+        view.startDragAndDrop(data, shadow, new PaletteDrag(type), 0);
     }
 
     private int dp(float val) {

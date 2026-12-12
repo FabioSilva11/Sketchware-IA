@@ -381,7 +381,6 @@ public class GamePropertyPanelView extends LinearLayout {
                         Toast.makeText(getContext(), "Scene name cannot be empty.", Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    pushUndo();
                     if (project != null) {
                         if (!project.renameScene(scene, trimmed)) {
                             Toast.makeText(getContext(), "A scene with that name already exists.", Toast.LENGTH_SHORT).show();
@@ -390,6 +389,7 @@ public class GamePropertyPanelView extends LinearLayout {
                     } else {
                         scene.name = trimmed;
                     }
+                    if (stageView != null) stageView.clearAllHistory();
                     notifySceneChanged(false);
                 }));
 
@@ -2104,8 +2104,7 @@ public class GamePropertyPanelView extends LinearLayout {
             scene.objects = new ArrayList<>();
         }
         pushUndo();
-        GameObjectBean copy = scene.cloneObjectWithUniqueIdentity(selected, 24f, 24f, false);
-        scene.objects.add(copy);
+        GameObjectBean copy = scene.duplicateObject(selected, 24f, 24f);
         selected = copy;
         if (stageView != null) {
             stageView.selectObject(copy);
@@ -2126,37 +2125,48 @@ public class GamePropertyPanelView extends LinearLayout {
             if (project.prefabs == null) {
                 project.prefabs = new ArrayList<>();
             }
-            // Replace existing prefab with same name (case-insensitive) instead of duplicating
-            for (int i = project.prefabs.size() - 1; i >= 0; i--) {
-                GameObjectBean existing = project.prefabs.get(i);
-                if (existing != null && existing.name != null && trimmed.equalsIgnoreCase(existing.name.trim())) {
-                    project.removePrefab(existing.id);
+            for (GameObjectBean existing : project.prefabs) {
+                if (existing != null && trimmed.equalsIgnoreCase(existing.name)) {
+                    new MaterialAlertDialogBuilder(getContext())
+                            .setMessage(getContext().getString(R.string.game_editor_prefab_replace, trimmed))
+                            .setNegativeButton(R.string.game_editor_cancel, null)
+                            .setPositiveButton(R.string.game_editor_apply, (dialog, which) ->
+                                    savePrefab(trimmed, existing.id))
+                            .show();
+                    return;
                 }
             }
-            GameObjectBean prefab = selected.copy();
-            prefab.name = trimmed;
-            prefab.prefabId = "";
-            prefab.id = "prefab_" + System.currentTimeMillis();
-            project.prefabs.add(prefab);
-            if (scene != null && scene.scripts != null && selected.id != null) {
-                if (project.prefabScripts == null) {
-                    project.prefabScripts = new ArrayList<>();
-                }
-                int sIdx = 1;
-                for (GameScriptNode script : scene.scripts) {
-                    if (script != null && selected.id.equals(script.targetObjectId)) {
-                        GameScriptNode copiedScript = script.copy();
-                        copiedScript.id = "pfscript_" + System.currentTimeMillis() + "_" + (sIdx++);
-                        copiedScript.targetObjectId = prefab.id;
-                        project.prefabScripts.add(copiedScript);
-                    }
-                }
-            }
-            Toast.makeText(getContext(), "Prefab \"" + trimmed + "\" saved!", Toast.LENGTH_SHORT).show();
-            if (listener != null) {
-                listener.onPropertyChanged();
-            }
+            savePrefab(trimmed, "prefab_" + java.util.UUID.randomUUID());
         });
+    }
+
+    private void savePrefab(String name, String id) {
+        GameObjectBean prefab = selected.copy();
+        prefab.name = name;
+        prefab.prefabId = "";
+        prefab.id = id;
+        ArrayList<GameScriptNode> scripts = new ArrayList<>();
+        // Updating from an instance must not erase its inherited behavior.
+        for (GameScriptNode inherited : project.prefabScripts) {
+            if (inherited != null && inherited.targetObjectId.equals(selected.prefabId)) {
+                scripts.add(inherited.copy());
+            }
+        }
+        if (scene != null) {
+            for (GameScriptNode local : scene.scripts) {
+                if (local == null || !selected.id.equals(local.targetObjectId)) continue;
+                scripts.removeIf(old -> old.eventType.equals(local.eventType) && old.eventParam.equals(local.eventParam));
+                scripts.add(local.copy());
+            }
+        }
+        project.removePrefab(id);
+        project.prefabs.add(prefab);
+        for (GameScriptNode copy : scripts) {
+            copy.targetObjectId = id;
+            project.prefabScripts.add(copy);
+        }
+        if (listener != null) listener.onPropertyChanged();
+        Toast.makeText(getContext(), R.string.game_editor_prefab_saved, Toast.LENGTH_SHORT).show();
     }
 
     private void deleteSelectedObject() {

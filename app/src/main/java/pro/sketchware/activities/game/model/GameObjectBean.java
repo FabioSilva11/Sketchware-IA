@@ -95,6 +95,10 @@ public class GameObjectBean {
     public boolean visible = true;
     public boolean locked = false;
 
+    public boolean isActionHud() {
+        return TYPE_HUD_BUTTON.equals(type) || TYPE_HUD_TOGGLE.equals(type) || TYPE_HUD_TOUCH_AREA.equals(type);
+    }
+
     public GameObjectBean() {
         this.id = "obj_" + UUID.randomUUID().toString().substring(0, 8);
         this.name = "Object";

@@ -1462,7 +1462,8 @@ public class GameRuntimeView extends SurfaceView implements SurfaceHolder.Callba
         if ("__prev__".equals(spec.trim())) {
             return resolveAdjacentSceneId(-1);
         }
-        GameScene matched = findSceneByName(spec.trim());
+        GameScene matched = project.getSceneById(spec.trim());
+        if (matched == null) matched = findSceneByName(spec.trim());
         return matched != null ? matched.id : null;
     }
 

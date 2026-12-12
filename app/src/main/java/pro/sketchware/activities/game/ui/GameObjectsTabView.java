@@ -547,7 +547,7 @@ public class GameObjectsTabView extends FrameLayout {
                 String param = "";
                 if (existing != null && existing.eventParam != null) {
                     param = existing.eventParam;
-                } else if (GameScriptNode.EVENT_BUTTON.equals(def.eventType) && targetObj.actionKey != null) {
+                } else if (GameScriptNode.EVENT_BUTTON.equals(def.eventType) && !targetObj.isActionHud() && targetObj.actionKey != null) {
                     param = targetObj.actionKey;
                 }
                 if (listener != null) {

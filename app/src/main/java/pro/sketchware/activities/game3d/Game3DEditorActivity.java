@@ -154,8 +154,7 @@ public final class Game3DEditorActivity extends GodotActivity {
                 }
             }, this::onExportDestination);
 
-    private static final int MAX_NATIVE_BLOCK_TRANSFER = 180_000;
-    private static final int MAX_NATIVE_BLOCK_OBJECT_SUMMARY = 60_000;
+    private String pendingBlockTransfer;
     private final ActivityResultLauncher<Intent> editBlocks = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> {
                 int requestedScene = pendingBlockSceneId;
@@ -164,16 +163,27 @@ public final class Game3DEditorActivity extends GodotActivity {
                 pendingBlockSceneId = 0;
                 pendingBlockEvent = null;
                 pendingBlockBase = null;
+                String transfer = pendingBlockTransfer;
+                pendingBlockTransfer = null;
                 if (readOnly || editor == null || scenes == null
-                        || result.getResultCode() != RESULT_OK || result.getData() == null) return;
+                        || result.getResultCode() != RESULT_OK || result.getData() == null) {
+                    Game3DBlockTransfer.clear(this, transfer);
+                    return;
+                }
                 if (requestedScene == 0 || activeSceneId != requestedScene
-                        || Game3DBlockCatalog.findEvent(requestedEvent) == null) {
+                        || Game3DBlockCatalog.findEvent(requestedEvent) == null || transfer == null
+                        || !transfer.equals(result.getData().getStringExtra(Game3DBlockTransfer.EXTRA))) {
+                    Game3DBlockTransfer.clear(this, transfer);
                     Toast.makeText(this, R.string.game_3d_scene_blocks_mismatch, Toast.LENGTH_LONG).show();
                     return;
                 }
-                String raw = result.getData().getStringExtra(Game3DNativeBlocksActivity.EXTRA_PROGRAM);
                 try {
-                    if (raw == null || raw.length() > MAX_NATIVE_BLOCK_TRANSFER) throw new IllegalArgumentException();
+                    if (requestedBase == null || !requestedBase.equals(blockBase(requestedEvent,
+                            document.getProgram().toString(), blockObjects().toString()))) {
+                        Toast.makeText(this, R.string.game_3d_scene_blocks_mismatch, Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    String raw = Game3DBlockTransfer.read(this, transfer, true);
                     var encoded = JsonParser.parseString(raw).getAsJsonObject();
                     var next = document.getProgram();
                     if (encoded.has(requestedEvent)) next.add(requestedEvent, encoded.get(requestedEvent));
@@ -201,6 +211,8 @@ public final class Game3DEditorActivity extends GodotActivity {
                     scheduleAutosave();
                 } catch (RuntimeException invalid) {
                     Toast.makeText(this, "Blocos inválidos. A cena não foi alterada.", Toast.LENGTH_LONG).show();
+                } finally {
+                    Game3DBlockTransfer.clear(this, transfer);
                 }
             });
 
@@ -617,8 +629,7 @@ public final class Game3DEditorActivity extends GodotActivity {
         if (flushForNavigation()) launchBlocks(event);
     }
 
-    private void launchBlocks(String event) {
-        int characterId = 0;
+    private JsonArray blockObjects() {
         JsonArray objects = new JsonArray();
         for (JsonObject object : document.objects()) {
             JsonObject summary = new JsonObject();
@@ -629,6 +640,21 @@ public final class Game3DEditorActivity extends GodotActivity {
                 summary.add("character_asset", object.getAsJsonObject("character_visual").get("asset_id"));
             }
             objects.add(summary);
+        }
+        return objects;
+    }
+
+    private String blockBase(String event, String program, String objects) {
+        // Preserve the fingerprint used by existing durable drafts.
+        return Game3DBlockDraftStore.fingerprint("3d-block-draft-base-v1\n" + program + "\n"
+                + objects + "\n" + document.floatingForEvent(event));
+    }
+
+    private void launchBlocks(String event) {
+        int characterId = 0;
+        JsonArray objects = blockObjects();
+        for (var row : objects) {
+            JsonObject object = row.getAsJsonObject();
             if ("character".equals(object.get("shape").getAsString())) characterId = object.get("id").getAsInt();
         }
         JsonArray destinations = new JsonArray();
@@ -639,31 +665,26 @@ public final class Game3DEditorActivity extends GodotActivity {
             summary.addProperty("name", scene.name());
             destinations.add(summary);
         }
-        String program = document.getProgram().toString();
-        String sceneObjects = objects.toString();
-        // Retain the old fingerprint so attached drafts saved by v1 can still be read.
-        String legacyFloating = document.floatingForEvent(event).toString();
-        if (program.length() > MAX_NATIVE_BLOCK_TRANSFER
-                || sceneObjects.length() > MAX_NATIVE_BLOCK_OBJECT_SUMMARY) {
-            Toast.makeText(this, "Muitos blocos para abrir no editor.", Toast.LENGTH_LONG).show();
-            return;
-        }
+        JsonObject input = new JsonObject();
+        input.add("program", document.getProgram());
+        input.add("objects", objects);
+        input.add("scenes", destinations);
         pendingBlockSceneId = activeSceneId;
         pendingBlockEvent = event;
-        // The stored authoring version may only be restored against the same graph and target identities.
-        pendingBlockBase = Game3DBlockDraftStore.fingerprint(
-                "3d-block-draft-base-v1\n" + program + "\n" + sceneObjects + "\n" + legacyFloating);
+        pendingBlockBase = blockBase(event, input.get("program").toString(), objects.toString());
+        pendingBlockTransfer = java.util.UUID.randomUUID().toString();
         try {
+            Game3DBlockTransfer.write(this, pendingBlockTransfer, false, input.toString());
             editBlocks.launch(new Intent(this, Game3DNativeBlocksActivity.class)
-                    .putExtra(Game3DNativeBlocksActivity.EXTRA_PROGRAM, program)
-                    .putExtra(Game3DNativeBlocksActivity.EXTRA_OBJECTS, sceneObjects)
-                    .putExtra(Game3DNativeBlocksActivity.EXTRA_SCENES, destinations.toString())
+                    .putExtra(Game3DBlockTransfer.EXTRA, pendingBlockTransfer)
                     .putExtra(Game3DNativeBlocksActivity.EXTRA_EVENT, event)
                     .putExtra(Game3DNativeBlocksActivity.EXTRA_DRAFT_PROJECT, projectId)
                     .putExtra(Game3DNativeBlocksActivity.EXTRA_DRAFT_SCENE, activeSceneId)
                     .putExtra(Game3DNativeBlocksActivity.EXTRA_DRAFT_BASE, pendingBlockBase)
                     .putExtra(Game3DNativeBlocksActivity.EXTRA_CHARACTER_ID, characterId));
-        } catch (android.content.ActivityNotFoundException unavailable) {
+        } catch (RuntimeException unavailable) {
+            Game3DBlockTransfer.clear(this, pendingBlockTransfer);
+            pendingBlockTransfer = null;
             pendingBlockSceneId = 0;
             pendingBlockEvent = null;
             pendingBlockBase = null;
@@ -918,6 +939,7 @@ public final class Game3DEditorActivity extends GodotActivity {
         pendingBlockSceneId = state == null ? 0 : state.getInt(STATE_BLOCK_SCENE, 0);
         pendingBlockEvent = state == null ? null : state.getString(STATE_BLOCK_EVENT);
         pendingBlockBase = state == null ? null : state.getString(STATE_BLOCK_BASE);
+        pendingBlockTransfer = state == null ? null : state.getString(Game3DBlockTransfer.EXTRA);
         pendingModelScene = state == null ? 0 : state.getInt(STATE_MODEL_SCENE, 0);
         if (state != null) {
             int scene = state.getInt(STATE_CHARACTER_SCENE, 0);
@@ -1148,6 +1170,7 @@ public final class Game3DEditorActivity extends GodotActivity {
         state.putInt(STATE_BLOCK_SCENE, pendingBlockSceneId);
         state.putString(STATE_BLOCK_EVENT, pendingBlockEvent);
         state.putString(STATE_BLOCK_BASE, pendingBlockBase);
+        state.putString(Game3DBlockTransfer.EXTRA, pendingBlockTransfer);
         state.putInt(STATE_MODEL_SCENE, pendingModelScene);
         if (pendingCharacterTarget != null) {
             state.putInt(STATE_CHARACTER_SCENE, pendingCharacterTarget.scene());

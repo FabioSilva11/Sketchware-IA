@@ -1,8 +1,6 @@
 package pro.sketchware.activities.game.ui;
 
 import android.annotation.SuppressLint;
-import android.content.ClipData;
-import android.content.ClipDescription;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -241,7 +239,11 @@ public class GameStageEditorView extends View {
     }
 
     public void bind(String scId, GameProject project, GameScene scene, StageListener listener) {
-        boolean projectChanged = this.project != project || (this.scId != null && !this.scId.equals(scId));
+        boolean projectChanged = this.scId == null || !this.scId.equals(scId);
+        if (projectChanged) {
+            clearAllHistory();
+            this.scene = null;
+        }
         this.scId = scId;
         this.project = project;
         this.listener = listener;
@@ -252,7 +254,48 @@ public class GameStageEditorView extends View {
         setScene(scene);
     }
 
+    private final HashMap<String, android.os.Bundle> viewports = new HashMap<>();
+
+    public android.os.Bundle saveViewport() {
+        if (scene == null || needsCameraReset || getWidth() <= 0 || getHeight() <= 0) return null;
+        android.os.Bundle state = new android.os.Bundle();
+        state.putString("scene", scene.id);
+        state.putFloat("cx", screenToStageX(getWidth() / 2f));
+        state.putFloat("cy", screenToStageY(getHeight() / 2f));
+        state.putFloat("zoom", zoom);
+        state.putInt("layer", layerFilter);
+        state.putBoolean("snap", snapToGrid);
+        if (selectedObject != null) state.putString("object", selectedObject.id);
+        return state;
+    }
+
+    public void restoreViewport(@Nullable android.os.Bundle state) {
+        if (state == null || scene == null || !state.getString("scene", "").equals(scene.id)) return;
+        if (getWidth() <= 0 || getHeight() <= 0) {
+            viewports.put(scene.id, state);
+            needsCameraReset = true;
+            return;
+        }
+        zoom = clamp(state.getFloat("zoom", 1f), MIN_ZOOM, MAX_ZOOM);
+        panX = getWidth() / 2f - state.getFloat("cx") * zoom;
+        panY = getHeight() / 2f - state.getFloat("cy") * zoom;
+        snapToGrid = state.getBoolean("snap", true);
+        setLayerFilter(state.getInt("layer", LAYER_ALL));
+        needsCameraReset = false;
+        String selectedId = state.getString("object");
+        if (selectedId != null) selectObject(scene.findObjectById(selectedId));
+        invalidate();
+    }
+
     public void setScene(GameScene scene) {
+        boolean switching = this.scene != null && scene != null && !scene.id.equals(this.scene.id);
+        if (switching) {
+            android.os.Bundle previous = saveViewport();
+            if (previous != null && project.getSceneById(this.scene.id) != null) {
+                viewports.put(this.scene.id, previous);
+            }
+            needsCameraReset = true;
+        }
         this.scene = scene;
         if (scene != null && scene.objects == null) {
             scene.objects = new ArrayList<>();
@@ -274,6 +317,7 @@ public class GameStageEditorView extends View {
         if (listener != null) {
             listener.onObjectSelected(null);
         }
+        if (switching) restoreViewport(viewports.remove(scene.id));
         invalidate();
     }
 
@@ -335,6 +379,18 @@ public class GameStageEditorView extends View {
         panY = (viewH - virtualH * zoom) * 0.5f;
         needsCameraReset = false;
         invalidate();
+    }
+
+    public void clearSceneHistory() {
+        if (scene == null) return;
+        undoStacks.remove(scene.id);
+        redoStacks.remove(scene.id);
+    }
+
+    public void clearAllHistory() {
+        undoStacks.clear();
+        redoStacks.clear();
+        viewports.clear();
     }
 
     public void pushUndoState() {
@@ -448,16 +504,14 @@ public class GameStageEditorView extends View {
         } else {
             obj.x = stageCenterX - obj.width * 0.5f;
             obj.y = stageCenterY - obj.height * 0.5f;
-            // Clamp newly added HUD controls into the virtual viewport so panning a wide world never spawns offscreen HUD
-            if (objIsHud) {
-                int vw = getVirtualWidth();
-                int vh = getVirtualHeight();
-                obj.x = clamp(obj.x, 8f, Math.max(8f, vw - obj.width - 8f));
-                obj.y = clamp(obj.y, 8f, Math.max(8f, vh - obj.height - 8f));
-            }
             if (snapToGrid) {
                 obj.x = snap(obj.x);
                 obj.y = snap(obj.y);
+            }
+            // Snapping after clamping could put a button outside the playable viewport.
+            if (objIsHud) {
+                obj.x = clamp(obj.x, 0f, Math.max(0f, getVirtualWidth() - obj.width));
+                obj.y = clamp(obj.y, 0f, Math.max(0f, getVirtualHeight() - obj.height));
             }
             obj.zIndex = scene.computeTopZIndex(objIsHud) + 1;
         }
@@ -523,14 +577,28 @@ public class GameStageEditorView extends View {
             scene.objects = new ArrayList<>();
         }
         String prevSelectedId = selectedObject != null ? selectedObject.id : null;
+        // A canvas edit owns object state, not edits subsequently made in BlockPane.
+        // Only cross the script boundary for objects actually removed or brought back.
+        HashSet<String> before = new HashSet<>();
+        HashSet<String> after = new HashSet<>();
+        for (GameObjectBean obj : scene.objects) if (obj != null) before.add(obj.id);
+        for (GameObjectBean obj : restoredObjects) if (obj != null) after.add(obj.id);
         scene.objects.clear();
         scene.objects.addAll(restoredObjects);
-        if (restoredScripts != null) {
-            if (scene.scripts == null) {
-                scene.scripts = new ArrayList<>();
+        if (scene.scripts == null) scene.scripts = new ArrayList<>();
+        for (int i = scene.scripts.size() - 1; i >= 0; i--) {
+            GameScriptNode script = scene.scripts.get(i);
+            if (script != null && before.contains(script.targetObjectId) && !after.contains(script.targetObjectId)) {
+                scene.scripts.remove(i);
             }
-            scene.scripts.clear();
-            scene.scripts.addAll(restoredScripts);
+        }
+        if (restoredScripts != null) {
+            for (int i = 0; i < restoredScripts.size(); i++) {
+                GameScriptNode script = restoredScripts.get(i);
+                if (script != null && !before.contains(script.targetObjectId) && after.contains(script.targetObjectId)) {
+                    scene.scripts.add(Math.min(i, scene.scripts.size()), script);
+                }
+            }
         }
         selectedObject = prevSelectedId != null ? scene.findObjectById(prevSelectedId) : null;
         if (listener != null) {
@@ -555,6 +623,7 @@ public class GameStageEditorView extends View {
         super.onSizeChanged(w, h, oldw, oldh);
         if (needsCameraReset && w > 0 && h > 0) {
             resetCameraView();
+            if (scene != null) restoreViewport(viewports.remove(scene.id));
         }
     }
 
@@ -1354,6 +1423,10 @@ public class GameStageEditorView extends View {
                             newX = snap(newX);
                             newY = snap(newY);
                         }
+                        if (selectedObject.isHud || selectedObject.isHudType()) {
+                            newX = clamp(newX, 0f, Math.max(0f, getVirtualWidth() - selectedObject.width));
+                            newY = clamp(newY, 0f, Math.max(0f, getVirtualHeight() - selectedObject.height));
+                        }
                         selectedObject.x = newX;
                         selectedObject.y = newY;
                         boolean overTrash = trashRect.width() > 0f
@@ -1524,6 +1597,8 @@ public class GameStageEditorView extends View {
                 selectedObject.x = origObjX;
                 selectedObject.y = origObjY;
             } else if (mode == MODE_RESIZE_OBJECT) {
+                selectedObject.x = origObjX;
+                selectedObject.y = origObjY;
                 selectedObject.width = origObjW;
                 selectedObject.height = origObjH;
             } else if (mode == MODE_ROTATE_OBJECT) {
@@ -1538,7 +1613,7 @@ public class GameStageEditorView extends View {
         if (listener == null || obj == null) {
             return;
         }
-        String eventType = GameObjectBean.TYPE_HUD_BUTTON.equals(obj.type)
+        String eventType = obj.isActionHud()
                 ? GameScriptNode.EVENT_BUTTON
                 : GameScriptNode.EVENT_TOUCH;
         listener.onOpenObjectEventBlocks(obj, eventType, "");
@@ -1547,32 +1622,24 @@ public class GameStageEditorView extends View {
     private boolean handlePaletteDragEvent(View v, DragEvent event) {
         switch (event.getAction()) {
             case DragEvent.ACTION_DRAG_STARTED -> {
-                ClipDescription desc = event.getClipDescription();
-                if (desc != null && (desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)
-                        || "game_palette_type".contentEquals(desc.getLabel()))) {
-                    Object local = event.getLocalState();
-                    dropPreviewType = local instanceof String ? (String) local : GameObjectBean.TYPE_SPRITE;
-                    return true;
+                if (scene == null || !(event.getLocalState() instanceof GamePaletteView.PaletteDrag drag)) {
+                    return false;
                 }
-                return false;
+                dropPreviewType = drag.type();
+                return true;
             }
             case DragEvent.ACTION_DRAG_ENTERED, DragEvent.ACTION_DRAG_LOCATION -> {
                 dropPreviewStageX = screenToStageX(event.getX());
                 dropPreviewStageY = screenToStageY(event.getY());
-                if (dropPreviewType == null && event.getLocalState() instanceof String s) {
-                    dropPreviewType = s;
+                if (dropPreviewType == null && event.getLocalState() instanceof GamePaletteView.PaletteDrag drag) {
+                    dropPreviewType = drag.type();
                 }
                 invalidate();
                 return true;
             }
             case DragEvent.ACTION_DROP -> {
-                String droppedType = null;
-                ClipData clipData = event.getClipData();
-                if (clipData != null && clipData.getItemCount() > 0 && clipData.getItemAt(0).getText() != null) {
-                    droppedType = clipData.getItemAt(0).getText().toString();
-                } else if (event.getLocalState() instanceof String s) {
-                    droppedType = s;
-                }
+                if (!(event.getLocalState() instanceof GamePaletteView.PaletteDrag drag)) return false;
+                String droppedType = drag.type();
                 float stX = screenToStageX(event.getX());
                 float stY = screenToStageY(event.getY());
                 dropPreviewType = null;

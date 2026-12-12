@@ -208,23 +208,35 @@ public class GameHierarchyDialog {
                                 Toast.makeText(context, "The project must have at least 1 scene.", Toast.LENGTH_SHORT).show();
                                 return;
                             }
-                            new MaterialAlertDialogBuilder(context)
-                                    .setTitle("Delete Scene")
-                                    .setMessage("Delete \"" + nonEmpty(scene.name, scene.id) + "\"?")
-                                    .setPositiveButton("Delete", (d2, w2) -> {
-                                        project.scenes.remove(scene);
-                                        project.cleanupDeletedSceneReferences(scene.id, scene.name);
-                                        if (scene.id != null && scene.id.equals(project.startSceneId)) {
-                                            project.startSceneId = project.scenes.get(0).id;
-                                        }
+                            ArrayList<GameScene> alternatives = new ArrayList<>(project.scenes);
+                            alternatives.remove(scene);
+                            int references = project.countIncomingLinks(scene);
+                            GameScene[] destination = {alternatives.get(0)};
+                            MaterialAlertDialogBuilder confirm = new MaterialAlertDialogBuilder(context)
+                                    .setTitle(context.getString(R.string.game_editor_delete_scene, nonEmpty(scene.name, scene.id)));
+                            if (references > 0 || isStart) {
+                                String[] names = new String[alternatives.size()];
+                                for (int j = 0; j < names.length; j++) {
+                                    GameScene other = alternatives.get(j);
+                                    names[j] = nonEmpty(other.name, other.id);
+                                }
+                                confirm.setTitle(nonEmpty(scene.name, scene.id) + "\n"
+                                                + context.getString(R.string.game_editor_refs, references + (isStart ? 1 : 0)))
+                                        .setSingleChoiceItems(names, 0, (dialog, index) ->
+                                                destination[0] = alternatives.get(index));
+                            }
+                            confirm.setPositiveButton(references > 0 || isStart
+                                            ? context.getString(R.string.game_editor_replace) : context.getString(R.string.game_editor_delete),
+                                    (d2, w2) -> {
+                                        if (!project.deleteScene(scene, destination[0])) return;
                                         if (isCurrent) {
-                                            activeRef[0] = project.scenes.get(0);
+                                            activeRef[0] = destination[0];
                                             if (callback != null) callback.onSceneSelected(activeRef[0]);
                                         }
                                         if (callback != null) callback.onProjectUpdated();
                                         rebuild[0].run();
                                     })
-                                    .setNegativeButton("Cancel", null)
+                                    .setNegativeButton(R.string.game_editor_cancel, null)
                                     .show();
                         });
                 btnDel.setAlpha(canDelete ? 1f : 0.4f);
@@ -397,8 +409,7 @@ public class GameHierarchyDialog {
                     // Duplicate
                     row.addView(createIconAction(context, R.drawable.ic_mtrl_content_copy,
                             colorOnSurfaceVariant, "Duplicate", v -> {
-                                GameObjectBean copy = currentScene.cloneObjectWithUniqueIdentity(obj, 20f, 20f, false);
-                                currentScene.objects.add(copy);
+                                currentScene.duplicateObject(obj, 20f, 20f);
                                 if (callback != null) callback.onSceneUpdated();
                                 rebuild[0].run();
                             }));
@@ -509,11 +520,18 @@ public class GameHierarchyDialog {
 
                     row.addView(createIconAction(context, R.drawable.ic_game_trash,
                             colorError, "Remove prefab", v -> {
-                                project.removePrefab(prefab.id);
-                                if (callback != null) {
-                                    callback.onSceneUpdated();
+                                if (project.prefabInUse(prefab)) {
+                                    Toast.makeText(context, R.string.game_editor_prefab_used, Toast.LENGTH_LONG).show();
+                                    return;
                                 }
-                                rebuild[0].run();
+                                new MaterialAlertDialogBuilder(context)
+                                        .setTitle(context.getString(R.string.game_editor_delete_scene, prefab.name))
+                                        .setNegativeButton(R.string.game_editor_cancel, null)
+                                        .setPositiveButton(R.string.game_editor_delete, (dialog, which) -> {
+                                            project.removePrefab(prefab.id);
+                                            if (callback != null) callback.onSceneUpdated();
+                                            rebuild[0].run();
+                                        }).show();
                             }));
 
                     card.addView(row);
@@ -549,7 +567,7 @@ public class GameHierarchyDialog {
         scrollView.addView(form);
 
         TextView presetTitle = new TextView(context);
-        presetTitle.setText("Resolution Presets");
+        presetTitle.setText(R.string.game_editor_presets);
         presetTitle.setTextSize(12f);
         presetTitle.setTypeface(null, Typeface.BOLD);
         presetTitle.setTextColor(colorOnSurfaceVariant);
@@ -567,7 +585,7 @@ public class GameHierarchyDialog {
         etHeight.setTextColor(colorOnSurface);
 
         MaterialSwitch swLandscape = new MaterialSwitch(context);
-        swLandscape.setText("Landscape Mode");
+        swLandscape.setText(R.string.game_editor_orientation);
         swLandscape.setChecked(project.landscape);
 
         HorizontalScrollView hsv = new HorizontalScrollView(context);
@@ -597,8 +615,8 @@ public class GameHierarchyDialog {
         hsv.addView(presetRow);
         form.addView(hsv);
 
-        form.addView(createLabeledInput(context, "Virtual Width (px)", etWidth, colorOnSurfaceVariant));
-        form.addView(createLabeledInput(context, "Virtual Height (px)", etHeight, colorOnSurfaceVariant));
+        form.addView(createLabeledInput(context, context.getString(R.string.game_editor_width), etWidth, colorOnSurfaceVariant));
+        form.addView(createLabeledInput(context, context.getString(R.string.game_editor_height), etHeight, colorOnSurfaceVariant));
 
         swLandscape.setOnCheckedChangeListener((buttonView, isChecked) -> {
             int curW = parseIntClamped(etWidth.getText().toString(), 1280, 240, 4096);
@@ -615,7 +633,7 @@ public class GameHierarchyDialog {
 
         // FPS Target toggle buttons (30 vs 60)
         TextView fpsTitle = new TextView(context);
-        fpsTitle.setText("Frame Rate (Target FPS)");
+        fpsTitle.setText(R.string.game_editor_fps);
         fpsTitle.setTextSize(12f);
         fpsTitle.setTextColor(colorOnSurfaceVariant);
         fpsTitle.setPadding(0, dp(10), 0, dp(6));
@@ -655,28 +673,61 @@ public class GameHierarchyDialog {
         form.addView(fpsRow);
 
         MaterialSwitch swHitboxes = new MaterialSwitch(context);
-        swHitboxes.setText("Show Debug Hitboxes");
+        swHitboxes.setText(R.string.game_editor_show_boxes);
         swHitboxes.setChecked(project.showDebugHitboxes);
         LinearLayout.LayoutParams hbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hbLp.topMargin = dp(10);
         form.addView(swHitboxes, hbLp);
 
-        new MaterialAlertDialogBuilder(context)
-                .setTitle("2D Engine Settings")
+        TextView startLabel = new TextView(context);
+        startLabel.setText(R.string.game_editor_initial);
+        startLabel.setPadding(0, dp(12), 0, dp(4));
+        form.addView(startLabel);
+        Spinner start = new Spinner(context);
+        ArrayList<String> names = new ArrayList<>();
+        for (GameScene level : project.scenes) names.add(nonEmpty(level.name, level.id));
+        ArrayAdapter<String> levels = new ArrayAdapter<>(context, android.R.layout.simple_spinner_item, names);
+        levels.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        start.setAdapter(levels);
+        start.setSelection(Math.max(0, project.scenes.indexOf(project.getStartScene())));
+        form.addView(start);
+
+        AlertDialog settings = new MaterialAlertDialogBuilder(context)
+                .setTitle(R.string.game_editor_settings)
                 .setView(scrollView)
-                .setPositiveButton("Save", (d, w) -> {
-                    project.virtualWidth = parseIntClamped(etWidth.getText().toString(), 1280, 240, 4096);
-                    project.virtualHeight = parseIntClamped(etHeight.getText().toString(), 720, 240, 4096);
-                    project.landscape = swLandscape.isChecked();
-                    project.targetFps = chosenFps[0];
-                    project.showDebugHitboxes = swHitboxes.isChecked();
-                    if (onSaved != null) {
-                        onSaved.run();
-                    }
-                })
-                .setNegativeButton("Cancel", null)
+                .setPositiveButton(R.string.game_editor_apply, null)
+                .setNegativeButton(R.string.game_editor_cancel, null)
                 .show();
+        settings.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            int width = readResolution(etWidth);
+            int height = readResolution(etHeight);
+            if (width < 0 || height < 0) {
+                (width < 0 ? etWidth : etHeight).requestFocus();
+                return;
+            }
+            int index = start.getSelectedItemPosition();
+            if (index < 0 || index >= project.scenes.size()) return;
+            project.startSceneId = project.scenes.get(index).id;
+            project.virtualWidth = width;
+            project.virtualHeight = height;
+            project.landscape = swLandscape.isChecked();
+            project.targetFps = chosenFps[0];
+            project.showDebugHitboxes = swHitboxes.isChecked();
+            if (onSaved != null) onSaved.run();
+            settings.dismiss();
+        });
+    }
+
+    private static int readResolution(EditText input) {
+        try {
+            int value = Integer.parseInt(input.getText().toString().trim());
+            if (value >= 240 && value <= 4096) return value;
+        } catch (NumberFormatException ignored) {
+            // Show the same range hint for empty or overflowing input.
+        }
+        input.setError(input.getContext().getString(R.string.game_editor_resolution));
+        return -1;
     }
 
     // --- Helpers ---

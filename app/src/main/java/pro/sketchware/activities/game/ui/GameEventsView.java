@@ -412,6 +412,40 @@ public class GameEventsView extends FrameLayout {
         }
     }
 
+    /** Never redirect an orphaned object event to the scene root. */
+    public void chooseEventTarget(GameScriptNode event) {
+        if (scene == null || event == null || !scene.scripts.contains(event)) return;
+        ArrayList<GameObjectBean> targets = new ArrayList<>();
+        for (GameObjectBean object : scene.objects) if (object != null) targets.add(object);
+        if (targets.isEmpty()) {
+            Toast.makeText(getContext(), R.string.game_editor_missing_target, Toast.LENGTH_LONG).show();
+            return;
+        }
+        String[] labels = new String[targets.size()];
+        for (int i = 0; i < targets.size(); i++) labels[i] = targets.get(i).name;
+        new MaterialAlertDialogBuilder(getContext())
+                .setTitle(R.string.game_editor_relink)
+                .setItems(labels, (dialog, index) -> {
+                    GameObjectBean next = targets.get(index);
+                    for (GameScriptNode other : scene.scripts) {
+                        if (other != null && other != event && Objects.equals(next.id, other.targetObjectId)
+                                && Objects.equals(event.eventType, other.eventType)
+                                && Objects.equals(event.eventParam, other.eventParam)) {
+                            Toast.makeText(getContext(), R.string.game_editor_event_taken, Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                    }
+                    event.targetObjectId = next.id;
+                    refreshEvents();
+                    if (listener != null) {
+                        listener.onEventsModified();
+                        listener.onOpenEventLogic(event, next, next.name, event.eventType);
+                    }
+                })
+                .setNegativeButton(R.string.game_editor_cancel, null)
+                .show();
+    }
+
     private String getEmptyMessageForCategory() {
         if (currentCategoryId == R.id.view) {
             return "No touch or button events.\nTap + to add one.";
@@ -542,7 +576,7 @@ public class GameEventsView extends FrameLayout {
                         GameObjectBean obj = candidates.get(pos);
                         boolean isButton = rg.getCheckedRadioButtonId() == rbButton.getId();
                         String evType = isButton ? GameScriptNode.EVENT_BUTTON : GameScriptNode.EVENT_TOUCH;
-                        String evParam = isButton ? nonEmpty(obj.actionKey, "") : "";
+                        String evParam = isButton && !obj.isActionHud() ? nonEmpty(obj.actionKey, "") : "";
                         String evName = isButton ? "onClick" : "onTouchDown";
                         createAndOpenEvent(obj, evType, evParam, nonEmpty(obj.name, obj.id), evName);
                     })
@@ -770,6 +804,10 @@ public class GameEventsView extends FrameLayout {
                         return;
                     }
                     EventEntry entry = visibleEntries.get(pos);
+                    if (entry.targetMissing && entry.node != null) {
+                        chooseEventTarget(entry.node);
+                        return;
+                    }
                     if (scene != null && entry.node != null) {
                         GameScriptNode ensured = scene.getOrCreateScript(
                                 entry.node.targetObjectId, entry.node.eventType, entry.node.eventParam);

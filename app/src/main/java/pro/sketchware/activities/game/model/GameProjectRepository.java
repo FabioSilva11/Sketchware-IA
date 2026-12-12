@@ -61,92 +61,108 @@ public final class GameProjectRepository {
         return new File(projectFile.getParentFile(), projectFile.getName() + ".bak");
     }
 
-    public static GameProject loadOrCreate(String scId) {
-        String safeId = safeScId(scId);
-        return loadOrCreateFromFile(getGameProjectFile(safeId), safeId).project;
+    public static LoadResult open(String scId) {
+        try {
+            return loadOrCreateFromFile(getGameProjectFile(scId), scId);
+        } catch (RuntimeException e) {
+            return unavailable();
+        }
     }
 
-    /**
-     * Loads a {@link GameProject} from {@code file}, falling back to {@code file.bak} if the
-     * primary JSON is corrupted, and quarantining unreadable files instead of silently erasing them.
-     */
-    public static LoadResult loadOrCreateFromFile(File file, String scId) {
-        String safeId = safeScId(scId);
+    /** Only the main editor may initialize a new project or recover a backup. */
+    public static synchronized GameProject readExisting(String scId) {
+        try {
+            return readDocument(getGameProjectFile(scId), scId);
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    public static synchronized GameProject readBackup(String scId) {
+        try {
+            return readDocument(getBackupFile(getGameProjectFile(scId)), scId);
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static GameProject readDocument(File file, String scId) throws IOException {
+        // An inaccessible path is not evidence that the project is new.
+        if (java.nio.file.Files.notExists(file.toPath())) return null;
+        String json = readUtf8File(file);
+        try {
+            com.google.gson.JsonElement root = com.google.gson.JsonParser.parseString(json);
+            if (!root.isJsonObject()) return null;
+            com.google.gson.JsonElement version = root.getAsJsonObject().get("schemaVersion");
+            if (version != null && version.getAsInt() > GameProject.CURRENT_SCHEMA_VERSION) {
+                throw new IOException("Unsupported game schema");
+            }
+        } catch (com.google.gson.JsonParseException invalid) {
+            return null;
+        }
+        return fromJsonOrNull(json, scId);
+    }
+
+    public static synchronized LoadResult loadOrCreateFromFile(File file, String scId) {
+        String id = safeScId(scId);
         File backup = getBackupFile(file);
+        try {
+            GameProject primary = readDocument(file, id);
+            if (primary != null) return new LoadResult(primary, false, false, null);
 
-        if (file.exists() && file.isFile() && file.length() > 0) {
-            try {
-                String json = readUtf8File(file);
-                GameProject parsed = fromJsonOrNull(json, safeId);
-                if (parsed != null) {
-                    return new LoadResult(parsed, false, false, null);
+            GameProject recovered = readDocument(backup, id);
+            if (recovered != null) {
+                // Keep the damaged original for manual recovery. Never rotate it into .bak.
+                if (file.exists()) {
+                    File damaged = new File(file.getParentFile(), file.getName() + ".corrupt." + System.currentTimeMillis());
+                    if (damaged.exists() || !file.renameTo(damaged)) return unavailable();
                 }
-            } catch (Throwable ignored) {
+                if (!writeUtf8FileAtomic(file, toJson(recovered), false)) return unavailable();
+                return new LoadResult(recovered, true, false, "Recovered game_project.json from backup.");
             }
-
-            // Primary file exists but could not be parsed: try backup before creating fresh
-            if (backup.exists() && backup.isFile() && backup.length() > 0) {
-                try {
-                    String bakJson = readUtf8File(backup);
-                    GameProject recovered = fromJsonOrNull(bakJson, safeId);
-                    if (recovered != null) {
-                        quarantineCorruptFile(file);
-                        saveToFile(file, safeId, recovered);
-                        return new LoadResult(recovered, true, false,
-                                "Recovered game_project.json from backup.");
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-
-            // Preserve corrupt file so user work is never silently destroyed
-            quarantineCorruptFile(file);
-            GameProject created = GameProject.createDefault(safeId);
-            saveToFile(file, safeId, created);
-            return new LoadResult(created, false, true,
-                    "Project JSON was corrupted; original file backed up as .corrupt.");
+            if (file.exists() || backup.exists()) return unavailable();
+            GameProject created = GameProject.createDefault(id);
+            if (!saveToFile(file, id, created)) return unavailable();
+            return new LoadResult(created, false, true, null);
+        } catch (IOException | RuntimeException e) {
+            return unavailable();
         }
-
-        // Primary file missing: check backup before creating a new empty project
-        if (backup.exists() && backup.isFile() && backup.length() > 0) {
-            try {
-                String bakJson = readUtf8File(backup);
-                GameProject recovered = fromJsonOrNull(bakJson, safeId);
-                if (recovered != null) {
-                    saveToFile(file, safeId, recovered);
-                    return new LoadResult(recovered, true, false,
-                            "Restored missing game_project.json from backup.");
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-
-        GameProject created = GameProject.createDefault(safeId);
-        saveToFile(file, safeId, created);
-        return new LoadResult(created, false, true, null);
     }
 
-    public static void save(String scId, GameProject project) {
-        if (project == null) {
-            return;
-        }
-        String safeId = safeScId(scId);
-        saveToFile(getGameProjectFile(safeId), safeId, project);
+    private static LoadResult unavailable() {
+        return new LoadResult(null, false, false, "Cannot safely open game_project.json.");
     }
 
-    public static boolean saveToFile(File file, String scId, GameProject project) {
-        if (project == null || file == null) {
+    public static boolean saveSnapshot(String scId, String json) {
+        if (safeScId(scId).isEmpty() || json == null) return false;
+        try {
+            return writeUtf8FileAtomic(getGameProjectFile(scId), json, true);
+        } catch (RuntimeException e) {
             return false;
         }
-        String safeId = safeScId(scId);
-        project.ensureInitialized(safeId);
-        project.scId = safeId;
+    }
 
-        File dir = file.getParentFile();
-        if (dir != null && !dir.exists()) {
-            dir.mkdirs();
+    public static boolean save(String scId, GameProject project) {
+        if (safeScId(scId).isEmpty()) return false;
+        try {
+            return saveToFile(getGameProjectFile(scId), scId, project);
+        } catch (RuntimeException e) {
+            return false;
         }
-        return writeUtf8FileAtomic(file, toJson(project), true);
+    }
+
+    public static synchronized boolean saveToFile(File file, String scId, GameProject project) {
+        if (project == null || file == null || project.schemaVersion > GameProject.CURRENT_SCHEMA_VERSION) {
+            return false;
+        }
+        try {
+            String id = safeScId(scId);
+            project.ensureInitialized(id);
+            project.scId = id;
+            return writeUtf8FileAtomic(file, toJson(project), true);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     public static String toJson(GameProject project) {
@@ -163,7 +179,7 @@ public final class GameProjectRepository {
         }
         try {
             GameProject parsed = GSON.fromJson(json, GameProject.class);
-            if (parsed == null) {
+            if (parsed == null || parsed.scenes == null || parsed.scenes.isEmpty() || parsed.scenes.contains(null)) {
                 return null;
             }
             if (!safeId.isEmpty()) parsed.scId = safeId;
@@ -354,24 +370,6 @@ public final class GameProjectRepository {
         return base.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_]", "_");
     }
 
-    private static void quarantineCorruptFile(File file) {
-        if (file == null || !file.exists()) {
-            return;
-        }
-        try {
-            File corrupt = new File(file.getParentFile(),
-                    file.getName() + ".corrupt." + System.currentTimeMillis());
-            if (!file.renameTo(corrupt)) {
-                byte[] raw = readBytes(file);
-                try (FileOutputStream fos = new FileOutputStream(corrupt, false)) {
-                    fos.write(raw);
-                    fos.flush();
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
     private static byte[] readBytes(File file) throws IOException {
         try (FileInputStream fis = new FileInputStream(file);
              ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
@@ -388,55 +386,41 @@ public final class GameProjectRepository {
         return new String(readBytes(file), StandardCharsets.UTF_8);
     }
 
-    public static boolean writeUtf8FileAtomic(File file, String content, boolean keepBackup) {
-        if (file == null) {
-            return false;
-        }
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
-        byte[] bytes = (content == null ? "" : content).getBytes(StandardCharsets.UTF_8);
-        File tmp = new File(parent, file.getName() + ".tmp");
-        try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
-            fos.write(bytes);
-            fos.flush();
-            try {
-                fos.getFD().sync();
-            } catch (IOException ignored) {
+    public static synchronized boolean writeUtf8FileAtomic(File file, String content, boolean keepBackup) {
+        if (file == null || content == null) return false;
+        try {
+            File parent = file.getAbsoluteFile().getParentFile();
+            if (parent == null || (!parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory())) return false;
+            byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+            if (file.exists()) {
+                byte[] previous = readBytes(file);
+                if (java.util.Arrays.equals(previous, bytes)) return true;
+                if (keepBackup && previous.length > 0 && !replaceFile(getBackupFile(file), previous)) return false;
             }
-        } catch (IOException e) {
-            tmp.delete();
+            return replaceFile(file, bytes);
+        } catch (IOException | SecurityException e) {
             return false;
         }
+    }
 
-        if (keepBackup && file.exists() && file.length() > 0) {
-            File bak = getBackupFile(file);
-            try {
-                byte[] prev = readBytes(file);
-                try (FileOutputStream bfos = new FileOutputStream(bak, false)) {
-                    bfos.write(prev);
-                    bfos.flush();
-                }
-            } catch (IOException ignored) {
+    private static boolean replaceFile(File destination, byte[] bytes) throws IOException {
+        File tmp = File.createTempFile("game-", ".tmp", destination.getAbsoluteFile().getParentFile());
+        try {
+            try (FileOutputStream stream = new FileOutputStream(tmp)) {
+                stream.write(bytes);
+                stream.getFD().sync();
             }
-        }
-
-        if (tmp.renameTo(file)) {
-            return true;
-        }
-        // Fallback for Windows / filesystems where renameTo fails over an existing target
-        if (file.exists() && file.delete() && tmp.renameTo(file)) {
-            return true;
-        }
-        try (FileOutputStream fos = new FileOutputStream(file, false)) {
-            fos.write(bytes);
-            fos.flush();
-            return true;
-        } catch (IOException e) {
-            return false;
+            // Do not delete or truncate the last good document if replacement fails.
+            try {
+                java.nio.file.Files.move(tmp.toPath(), destination.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                return true;
+            } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
+                return tmp.renameTo(destination);
+            }
         } finally {
-            tmp.delete();
+            if (tmp.exists()) tmp.delete();
         }
     }
 }

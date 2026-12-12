@@ -34,7 +34,8 @@ public final class GameApkSourceGenerator {
         String safeScId = scId == null ? workspace.sc_id : scId;
         GameProject effectiveProject = project != null
                 ? project
-                : GameProjectRepository.loadOrCreate(safeScId);
+                : GameProjectRepository.readExisting(safeScId);
+        if (effectiveProject == null) throw new IllegalStateException("Could not read the game project.");
         effectiveProject.ensureInitialized(safeScId);
 
         // 1. Copy any user-imported assets into workspace.assetsPath first
@@ -47,7 +48,8 @@ public final class GameApkSourceGenerator {
                     FileUtil.copyDirectory(userAssetsDir, new File(workspace.assetsPath));
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not copy game assets", e);
         }
 
         // 2. Write game_project.json into assets/game/game_project.json
@@ -145,7 +147,9 @@ public final class GameApkSourceGenerator {
     }
 
     private static void writeUtf8File(File file, String content) {
-        GameProjectRepository.writeUtf8FileAtomic(file, content, false);
+        if (!GameProjectRepository.writeUtf8FileAtomic(file, content, false)) {
+            throw new IllegalStateException("Could not write " + file.getAbsolutePath());
+        }
     }
 
     public static String buildMainActivitySource(String packageName, boolean defaultLandscape) {
@@ -727,9 +731,10 @@ public class MainActivity extends Activity {
         SceneData getSceneByIdOrName(String idOrName) {
             if (idOrName != null) {
                 for (SceneData s : scenes) {
-                    if (idOrName.equals(s.id) || idOrName.equalsIgnoreCase(s.name)) {
-                        return s;
-                    }
+                    if (idOrName.equals(s.id)) return s;
+                }
+                for (SceneData s : scenes) {
+                    if (idOrName.equalsIgnoreCase(s.name)) return s;
                 }
             }
             return null;

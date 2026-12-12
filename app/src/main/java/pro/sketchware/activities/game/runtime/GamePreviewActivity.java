@@ -35,7 +35,13 @@ public class GamePreviewActivity extends BaseAppCompatActivity {
             scId = "";
         }
 
-        GameProject project = GameProjectRepository.loadOrCreate(scId);
+        GameProject project = scId.isEmpty() ? null : GameProjectRepository.readExisting(scId);
+        if (project == null) {
+            android.widget.Toast.makeText(this, pro.sketchware.R.string.game_editor_open_error,
+                    android.widget.Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
         setRequestedOrientation(project.landscape
                 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 : ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
