@@ -239,6 +239,10 @@ public class ProjectsFragment extends StoragePermissionFragment implements pro.s
     }
 
     private void showNewProjectTypeDialog() {
+        if (!c() && getActivity() instanceof MainActivity mainActivity) {
+            mainActivity.s();
+            return;
+        }
         View dialogView = LayoutInflater.from(requireContext()).inflate(R.layout.dialog_new_project_type, null);
         var dialog = new MaterialAlertDialogBuilder(requireActivity())
                 .setTitle(R.string.myprojects_list_menu_title_create_a_new_project)

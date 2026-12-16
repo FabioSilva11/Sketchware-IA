@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.DialogInterface;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -103,6 +104,7 @@ import pro.sketchware.editor.BlockHistoryManager;
 import pro.sketchware.editor.LogicComponentListFragment;
 import pro.sketchware.editor.ViewHistoryManager;
 import pro.sketchware.beans.ProjectDataManager;
+import pro.sketchware.workspace.ProjectFileManager;
 import pro.sketchware.workspace.ProjectDataManagerRegistry;
 import pro.sketchware.filemanagers.ProjectResourceManager;
 import pro.sketchware.workspace.RecentProjectsRegistry;
@@ -158,6 +160,7 @@ public class DesignActivity extends BaseAppCompatActivity implements View.OnClic
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final FirebaseCrashlytics crashlytics = FirebaseCrashlytics.getInstance();
     private ImageView xmlLayoutOrientation;
+    private static final String STATE_WAITING_FOR_RECOVERY = "waiting_for_project_recovery";
     private boolean B;
     private int currentTabNumber;
     private CustomViewPager viewPager;
@@ -262,11 +265,19 @@ public class DesignActivity extends BaseAppCompatActivity implements View.OnClic
     }
 
     private void loadProject(boolean haveSavedState) {
-        projectFile = getDefaultProjectFile();
-        ProjectDataManagerRegistry.a(sc_id, haveSavedState);
-        ProjectDataManagerRegistry.b(sc_id, haveSavedState);
-        ProjectResourceManager var2 = ProjectDataManagerRegistry.d(sc_id, haveSavedState);
-        ProjectDataManagerRegistry.c(sc_id, haveSavedState);
+        ProjectResourceManager var2;
+        synchronized (ProjectDataManagerRegistry.class) {
+            // Default getters can populate the process-wide cache using snapshots.
+            // Rebuild from saved data before showing recovery, even on rotation.
+            if (!haveSavedState) {
+                ProjectDataManagerRegistry.a();
+            }
+            ProjectDataManagerRegistry.a(sc_id, haveSavedState);
+            ProjectFileManager fileManager = ProjectDataManagerRegistry.b(sc_id, haveSavedState);
+            projectFile = fileManager.b(ProjectFileBean.DEFAULT_XML_NAME);
+            var2 = ProjectDataManagerRegistry.d(sc_id, haveSavedState);
+            ProjectDataManagerRegistry.c(sc_id, haveSavedState);
+        }
         ViewHistoryManager.c(sc_id);
         BlockHistoryManager.d(sc_id);
         if (!haveSavedState) {
@@ -1216,6 +1227,7 @@ public class DesignActivity extends BaseAppCompatActivity implements View.OnClic
     @Override
     public void onSaveInstanceState(Bundle outState) {
         outState.putString("sc_id", sc_id);
+        outState.putBoolean(STATE_WAITING_FOR_RECOVERY, B);
         super.onSaveInstanceState(outState);
         if (!isStoragePermissionGranted()) {
             finish();
@@ -1313,50 +1325,73 @@ public class DesignActivity extends BaseAppCompatActivity implements View.OnClic
         dialog.setIcon(R.drawable.ic_mtrl_history);
         dialog.setTitle(Helper.getResString(R.string.design_restore_data_title));
         dialog.setMessage(Helper.getResString(R.string.design_restore_data_message_confirm));
-        dialog.setPositiveButton(Helper.getResString(R.string.common_word_restore), (v, which) -> {
-            if (!EditorViewUtils.a()) {
-                boolean g = ProjectDataManagerRegistry.c(sc_id).g();
-                boolean g2 = ProjectDataManagerRegistry.b(sc_id).g();
-                boolean q = ProjectDataManagerRegistry.d(sc_id).q();
-                boolean d = ProjectDataManagerRegistry.a(sc_id).d();
-                boolean c = ProjectDataManagerRegistry.a(sc_id).c();
-                if (g) {
-                    ProjectDataManagerRegistry.c(sc_id).h();
-                }
-                if (g2) {
-                    ProjectDataManagerRegistry.b(sc_id).h();
-                }
-                if (q) {
-                    ProjectDataManagerRegistry.d(sc_id).r();
-                }
-                if (d) {
-                    ProjectDataManagerRegistry.a(sc_id).h();
-                }
-                if (c) {
-                    ProjectDataManagerRegistry.a(sc_id).f();
-                }
-                if (g) {
-                    ProjectDataManagerRegistry.b(sc_id).a(ProjectDataManagerRegistry.c(sc_id));
-                    ProjectDataManagerRegistry.a(sc_id).a(ProjectDataManagerRegistry.c(sc_id).d());
-                }
-                if (g2 || g) {
-                    ProjectDataManagerRegistry.a(sc_id).a(ProjectDataManagerRegistry.b(sc_id));
-                }
-                if (q) {
-                    ProjectDataManagerRegistry.a(sc_id).c(ProjectDataManagerRegistry.d(sc_id));
-                    ProjectDataManagerRegistry.a(sc_id).a(ProjectDataManagerRegistry.d(sc_id));
-                }
-                refresh();
-                B = false;
-                v.dismiss();
-            }
-        });
-        dialog.setNegativeButton(Helper.getResString(R.string.common_word_no), (v, which) -> {
-            B = false;
-            v.dismiss();
-        });
+        // Handle the positive button explicitly: a failed restore should keep the dialog
+        // open and autosave paused, instead of overwriting the existing recovery data.
+        dialog.setPositiveButton(Helper.getResString(R.string.common_word_restore), null);
+        dialog.setNegativeButton(Helper.getResString(R.string.common_word_no), (v, which) -> B = false);
         dialog.setCancelable(false);
-        dialog.show();
+        var restoreDialog = dialog.create();
+        restoreDialog.setOnShowListener(ignored -> restoreDialog.getButton(DialogInterface.BUTTON_POSITIVE)
+                .setOnClickListener(view -> {
+                    try {
+                        restoreUnsavedProjectData();
+                        B = false;
+                        restoreDialog.dismiss();
+                    } catch (RuntimeException e) {
+                        crashlytics.recordException(e);
+                        SketchwareUtil.toastError(getString(R.string.common_error_an_error_occurred));
+                        // Loading may have changed some managers before the failure. Leave
+                        // the editor without autosaving that partial state if they decline a retry.
+                        var exit = restoreDialog.getButton(DialogInterface.BUTTON_NEGATIVE);
+                        exit.setText(R.string.common_word_exit);
+                        exit.setOnClickListener(button -> {
+                            restoreDialog.dismiss();
+                            finish();
+                        });
+                    }
+                }));
+        restoreDialog.show();
+    }
+
+    private void restoreUnsavedProjectData() {
+        String selectedXml = projectFile == null ? null : projectFile.getXmlName();
+        boolean g = ProjectDataManagerRegistry.c(sc_id).g();
+        boolean g2 = ProjectDataManagerRegistry.b(sc_id).g();
+        boolean q = ProjectDataManagerRegistry.d(sc_id).q();
+        boolean d = ProjectDataManagerRegistry.a(sc_id).d();
+        boolean c = ProjectDataManagerRegistry.a(sc_id).c();
+        if (g) {
+            ProjectDataManagerRegistry.c(sc_id).h();
+        }
+        if (g2) {
+            ProjectDataManagerRegistry.b(sc_id).h();
+        }
+        if (q) {
+            ProjectDataManagerRegistry.d(sc_id).r();
+        }
+        if (d) {
+            ProjectDataManagerRegistry.a(sc_id).h();
+        }
+        if (c) {
+            ProjectDataManagerRegistry.a(sc_id).f();
+        }
+        if (g) {
+            ProjectDataManagerRegistry.b(sc_id).a(ProjectDataManagerRegistry.c(sc_id));
+            ProjectDataManagerRegistry.a(sc_id).a(ProjectDataManagerRegistry.c(sc_id).d());
+        }
+        if (g2 || g) {
+            ProjectDataManagerRegistry.a(sc_id).a(ProjectDataManagerRegistry.b(sc_id));
+        }
+        if (q) {
+            ProjectDataManagerRegistry.a(sc_id).c(ProjectDataManagerRegistry.d(sc_id));
+            ProjectDataManagerRegistry.a(sc_id).a(ProjectDataManagerRegistry.d(sc_id));
+        }
+        // The file manager may have replaced its beans when reading the snapshot.
+        projectFile = selectedXml == null ? null : ProjectDataManagerRegistry.b(sc_id).b(selectedXml);
+        if (projectFile == null) {
+            projectFile = getDefaultProjectFile();
+        }
+        refresh();
     }
 
     private void showCurrentActivitySrcCode() {
@@ -1944,12 +1979,14 @@ public class DesignActivity extends BaseAppCompatActivity implements View.OnClic
         private void doInBackground() {
             DesignActivity activity = getActivity();
             if (activity != null) {
-                activity.loadProject(savedInstanceState != null);
+                boolean shouldAskAboutRecovery = savedInstanceState == null
+                        || savedInstanceState.getBoolean(STATE_WAITING_FOR_RECOVERY, false);
+                activity.loadProject(!shouldAskAboutRecovery);
                 activity.runOnUiThread(() -> {
                     activity.updateBottomMenu();
                     activity.refresh();
                     activity.h();
-                    if (savedInstanceState == null) {
+                    if (shouldAskAboutRecovery) {
                         activity.checkForUnsavedProjectData();
                     }
                 });

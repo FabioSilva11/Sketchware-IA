@@ -30,6 +30,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -41,6 +44,7 @@ import pro.sketchware.core.DeviceEnvironmentUtils;
 import pro.sketchware.core.BackgroundTask;
 import pro.sketchware.editor.KeyAliasValidator;
 import pro.sketchware.workspace.RecentProjectsRegistry;
+import pro.sketchware.workspace.NewProjectRegistration;
 import pro.sketchware.editor.EditorViewUtils;
 import pro.sketchware.core.DateTimeUtils;
 import pro.sketchware.filemanagers.FileCryptoUtils;
@@ -116,7 +120,10 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
 
         binding.toolbar.setNavigationOnClickListener(arg0 -> onBackPressed());
 
-        if (!isStoragePermissionGranted()) finish();
+        if (!isStoragePermissionGranted()) {
+            finish();
+            return;
+        }
 
         sc_id = getIntent().getStringExtra("sc_id");
         updatingExistingProject = getIntent().getBooleanExtra("is_update", false);
@@ -199,7 +206,7 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
             if (sc_id == null || sc_id.isEmpty()) {
                 sc_id = RecentProjectsRegistry.b();
                 newProjectName = RecentProjectsRegistry.c();
-                newProjectPackageName = "com.my." + newProjectName.toLowerCase();
+                newProjectPackageName = NewProjectRegistration.defaultPackageName(newProjectName);
             }
             if (isAndroidStudioProject()) {
                 binding.toolbar.setTitle("New Android Studio Project");
@@ -211,7 +218,9 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
             originalPackageName = newProjectPackageName;
             binding.etPackageName.setText(newProjectPackageName);
             binding.etProjectName.setText(newProjectName);
-            binding.etAppName.setText(getIntent().getStringExtra("my_app_name"));
+            String appName = getIntent().getStringExtra("my_app_name");
+            binding.etAppName.setText(appName == null || appName.trim().isEmpty()
+                    ? newProjectName : appName);
 
             String newProjectVersionCode = getIntent().getStringExtra("sc_ver_code");
             String newProjectVersionName = getIntent().getStringExtra("sc_ver_name");
@@ -261,8 +270,8 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
         if (id == R.id.app_icon_layout) {
             showAppIconOptions();
         } else if (id == R.id.ok_button) {
-            EditorViewUtils.a(v);
             if (isInputValid()) {
+                binding.okButton.setEnabled(false);
                 if (icon != null) saveBitmapTo(icon, getCustomIconPath());
                 new SaveProjectAsyncTask(getApplicationContext()).execute();
             }
@@ -295,6 +304,7 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
     @Override
     public void onStart() {
         super.onStart();
+        if (isFinishing()) return;
 
         FileCryptoUtils oBVar = new FileCryptoUtils();
         oBVar.f(WorkspacePathManager.e() + File.separator + sc_id);
@@ -555,6 +565,12 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
     }
 
     private boolean isInputValid() {
+        // Empty input changes normally hide errors; show them explicitly on submit.
+        if (!isPackageNameLocked()) {
+            projectPackageNameValidator.onTextChanged(binding.etPackageName.getText(), 0, 0, 0);
+        }
+        projectNameValidator.onTextChanged(binding.etProjectName.getText(), 0, 0, 0);
+        projectAppNameValidator.onTextChanged(binding.etAppName.getText(), 0, 0, 0);
         return (isPackageNameLocked() || projectPackageNameValidator.b())
                 && projectNameValidator.b()
                 && projectAppNameValidator.b();
@@ -665,24 +681,41 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
         return Helper.getText(binding.etPackageName);
     }
 
-    private void createAndroidStudioProjectFromTemplate(HashMap<String, Object> data, boolean cleanProjectFolder) throws IOException {
-        File projectRoot = new File(WorkspacePathManager.getAndroidStudioProjectPath(sc_id));
-        if (cleanProjectFolder && projectRoot.exists()) {
-            FileUtil.deleteFile(projectRoot.getAbsolutePath());
-        }
+    private void configureAndroidStudioProject(File projectRoot, HashMap<String, Object> data) throws IOException {
         if (!projectRoot.exists() && !projectRoot.mkdirs()) {
-            throw new IOException("Nao foi possivel criar a pasta " + projectRoot.getAbsolutePath());
+            throw new IOException("Não foi possível criar a pasta do projeto.");
         }
-
         File appBuildFile = new File(projectRoot, "app" + File.separator + "build.gradle");
-        if (cleanProjectFolder || !appBuildFile.exists()) {
+        if (!appBuildFile.isFile()) {
             try (InputStream inputStream = getAssets().open(TEMPLATE_ASSET_PATH);
                  ZipInputStream zipInputStream = new ZipInputStream(inputStream)) {
                 FileUtil.extractZipTo(zipInputStream, projectRoot.getAbsolutePath());
             }
         }
-
+        if (!appBuildFile.isFile()) {
+            throw new IOException("O modelo Android Studio não foi extraído.");
+        }
         applyAndroidStudioTemplateValues(projectRoot, data);
+    }
+
+    private void createNewAndroidStudioProject(HashMap<String, Object> data) throws IOException {
+        Path destination = new File(WorkspacePathManager.getAndroidStudioProjectPath(sc_id)).toPath();
+        if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Já existe uma pasta com este identificador de projeto.");
+        }
+        Path registry = Files.createDirectories(destination.getParent());
+        // Stage outside the visible project list. A failed extraction must leave no visible
+        // row, and a retry must not need to delete someone else's project directory.
+        Path stage = Files.createTempDirectory(registry.getParent(), ".new-studio-project-");
+        try {
+            configureAndroidStudioProject(stage.toFile(), data);
+            data.put("studio_path", destination.toString());
+            RecentProjectsRegistry.writeNewProjectRegistration(stage, data);
+            Files.move(stage, destination);
+        } catch (IOException | RuntimeException failure) {
+            FileUtil.deleteFile(stage.toString());
+            throw failure;
+        }
     }
 
     private void applyAndroidStudioTemplateValues(File projectRoot, HashMap<String, Object> data) throws IOException {
@@ -950,13 +983,9 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
         @Override
         public void a() {
             h();
+            binding.okButton.setEnabled(true);
             if (saveError != null) {
-                new MaterialAlertDialogBuilder(MyProjectSettingActivity.this)
-                        .setIcon(R.drawable.break_warning_96_red)
-                        .setTitle(Helper.getResString(R.string.common_error_an_error_occurred))
-                        .setMessage(saveError)
-                        .setPositiveButton(Helper.getResString(R.string.common_word_ok), null)
-                        .show();
+                showSaveError(saveError);
                 return;
             }
             Intent intent = getIntent();
@@ -993,7 +1022,7 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
                 }
                 if (isAndroidStudioProject()) {
                     try {
-                        createAndroidStudioProjectFromTemplate(data, false);
+                        configureAndroidStudioProject(new File(WorkspacePathManager.getAndroidStudioProjectPath(sc_id)), data);
                         data.put("studio_path", WorkspacePathManager.getAndroidStudioProjectPath(sc_id));
                         RecentProjectsRegistry.b(sc_id, data);
                     } catch (Exception e) {
@@ -1015,9 +1044,7 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
                 }
                 if (isAndroidStudioProject()) {
                     try {
-                        createAndroidStudioProjectFromTemplate(data, true);
-                        data.put("studio_path", WorkspacePathManager.getAndroidStudioProjectPath(sc_id));
-                        RecentProjectsRegistry.saveAndroidStudioProject(sc_id, data);
+                        createNewAndroidStudioProject(data);
                     } catch (Exception e) {
                         saveError = "Falha ao criar o projeto Android Studio: " + e.getMessage();
                     }
@@ -1032,7 +1059,12 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
                             return;
                         }
                     } else {
-                        RecentProjectsRegistry.a(sc_id, data);
+                        try {
+                            RecentProjectsRegistry.registerNewProject(sc_id, data);
+                        } catch (IOException | RuntimeException failure) {
+                            saveError = failure.getMessage() == null ? failure.toString() : failure.getMessage();
+                            return;
+                        }
                     }
                     updateProjectResourcesContents(data);
                     WorkspacePathManager.a(getApplicationContext(), sc_id);
@@ -1061,7 +1093,8 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
 
             if (FileUtil.isExistFile(stringsFilePath)) {
                 String xmlContent = FileUtil.readFile(stringsFilePath);
-                xmlContent = xmlContent.replaceAll("(<string\\s+name=\"app_name\">)(.*?)(</string>)", "$1" + newAppName + "$3");
+                xmlContent = xmlContent.replaceAll("(<string\\s+name=\"app_name\">)(.*?)(</string>)",
+                        "$1" + java.util.regex.Matcher.quoteReplacement(escapeXml(newAppName)) + "$3");
                 FileUtil.writeFile(stringsFilePath, xmlContent);
             }
 
@@ -1080,6 +1113,18 @@ public class MyProjectSettingActivity extends BaseAppCompatActivity implements V
         @Override
         public void a(String str) {
             h();
+            binding.okButton.setEnabled(true);
+            showSaveError(str);
+        }
+
+        private void showSaveError(String message) {
+            if (isFinishing() || isDestroyed()) return;
+            new MaterialAlertDialogBuilder(MyProjectSettingActivity.this)
+                    .setIcon(R.drawable.break_warning_96_red)
+                    .setTitle(Helper.getResString(R.string.common_error_an_error_occurred))
+                    .setMessage(message)
+                    .setPositiveButton(Helper.getResString(R.string.common_word_ok), null)
+                    .show();
         }
 
     }

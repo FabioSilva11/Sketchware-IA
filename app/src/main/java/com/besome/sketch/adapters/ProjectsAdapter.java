@@ -3,9 +3,11 @@ package com.besome.sketch.adapters;
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
+import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Toast;
 
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
@@ -20,6 +22,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -41,7 +44,7 @@ import pro.sketchware.chat.ChatHistoryManager;
 import pro.sketchware.activities.main.fragments.projects.ProjectsFragment;
 import pro.sketchware.databinding.BottomSheetProjectOptionsBinding;
 import pro.sketchware.databinding.MyprojectsItemBinding;
-import pro.sketchware.utility.TranslationFunction;
+import pro.sketchware.utility.StoragePermission;
 
 public class ProjectsAdapter extends RecyclerView.Adapter<ProjectsAdapter.ProjectViewHolder> {
     private final ProjectsFragment projectsFragment;
@@ -169,29 +172,52 @@ public class ProjectsAdapter extends RecyclerView.Adapter<ProjectsAdapter.Projec
     }
 
     private void deleteProject(HashMap<String, Object> projectMap) {
+        if (!StoragePermission.isGranted(activity)) {
+            if (activity instanceof pro.sketchware.activities.main.activities.MainActivity mainActivity) {
+                mainActivity.s();
+            } else {
+                Toast.makeText(activity, R.string.common_message_permission_need_load_project, Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+
         LoadingDialog progressDialog = new LoadingDialog(activity);
         progressDialog.show();
 
         String scId = MapValueUtils.c(projectMap, "sc_id");
+        boolean androidStudio = RecentProjectsRegistry.isAndroidStudioProject(projectMap);
         new Thread(() -> {
-            if (RecentProjectsRegistry.isAndroidStudioProject(projectMap)) {
-                RecentProjectsRegistry.deleteAndroidStudioProject(scId);
-                new ChatHistoryManager(activity.getApplicationContext()).deleteProjectHistory(scId);
-            } else {
-                RecentProjectsRegistry.a(activity, scId);
-                new ChatHistoryManager(activity.getApplicationContext()).deleteProjectHistory(scId);
-            }
-            activity.runOnUiThread(() -> {
-                progressDialog.dismiss();
-                ProjectListRows.removeById(allProjects, scId);
-                filterData(searchQuery);
-                // A pending reload can predate the deletion; read the final disk state again.
-                projectsFragment.refreshProjectsList();
-                if (activity instanceof pro.sketchware.activities.main.activities.MainActivity) {
-                    ((pro.sketchware.activities.main.activities.MainActivity) activity).refreshChatProjectsList();
+            boolean deleted = false;
+            try {
+                RecentProjectsRegistry.deleteProject(activity.getApplicationContext(), scId, androidStudio);
+                deleted = true;
+                try {
+                    new ChatHistoryManager(activity.getApplicationContext()).deleteProjectHistory(scId);
+                } catch (RuntimeException historyFailure) {
+                    Log.w("ProjectsAdapter", "Project deleted; chat cleanup failed", historyFailure);
                 }
-            });
-        }).start();
+            } catch (IOException | RuntimeException deletionFailure) {
+                Log.e("ProjectsAdapter", "Project deletion failed", deletionFailure);
+            } finally {
+                boolean projectDeleted = deleted;
+                activity.runOnUiThread(() -> {
+                    progressDialog.dismiss();
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    if (!projectDeleted) {
+                        Toast.makeText(activity, R.string.shared_project_detail_about_error_failed_delete_project,
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    ProjectListRows.removeById(allProjects, scId);
+                    filterData(searchQuery);
+                    // A pending reload can predate the deletion; read the final disk state again.
+                    projectsFragment.refreshProjectsList();
+                    if (activity instanceof pro.sketchware.activities.main.activities.MainActivity mainActivity) {
+                        mainActivity.refreshChatProjectsList();
+                    }
+                });
+            }
+        }, "delete-sketchware-project").start();
     }
 
     private void toProjectSettingOrRequestPermission(HashMap<String, Object> project, int index) {

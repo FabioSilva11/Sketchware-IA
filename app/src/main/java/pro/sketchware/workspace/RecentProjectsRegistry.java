@@ -5,6 +5,8 @@ import android.util.Log;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -49,79 +51,43 @@ public class RecentProjectsRegistry {
         return null;
     }
 
-    public static void a(Context context, String str) {
-        File file = new File(WorkspacePathManager.c(str));
-        if (file.exists()) {
-            FileCryptoUtils oBVar = new FileCryptoUtils();
-            oBVar.a(file);
-            oBVar.b(WorkspacePathManager.d(str));
-            StringBuilder stringBuilder = new StringBuilder();
-            stringBuilder.append(WorkspacePathManager.g());
-            stringBuilder.append(File.separator);
-            stringBuilder.append(str);
-            oBVar.b(stringBuilder.toString());
-            stringBuilder = new StringBuilder();
-            stringBuilder.append(WorkspacePathManager.t());
-            stringBuilder.append(File.separator);
-            stringBuilder.append(str);
-            oBVar.b(stringBuilder.toString());
-            stringBuilder = new StringBuilder();
-            stringBuilder.append(WorkspacePathManager.d());
-            stringBuilder.append(File.separator);
-            stringBuilder.append(str);
-            oBVar.b(stringBuilder.toString());
-            stringBuilder = new StringBuilder();
-            stringBuilder.append(WorkspacePathManager.e());
-            stringBuilder.append(File.separator);
-            stringBuilder.append(str);
-            oBVar.b(stringBuilder.toString());
-            oBVar.b(WorkspacePathManager.b(str));
-            oBVar.b(WorkspacePathManager.a(str));
-            stringBuilder = new StringBuilder();
-            stringBuilder.append("D01_");
-            stringBuilder.append(str);
-            new PreferenceStore(context, stringBuilder.toString()).a();
-            stringBuilder = new StringBuilder();
-            stringBuilder.append("D02_");
-            stringBuilder.append(str);
-            new PreferenceStore(context, stringBuilder.toString()).a();
-            stringBuilder = new StringBuilder();
-            stringBuilder.append("D03_");
-            stringBuilder.append(str);
-            new PreferenceStore(context, stringBuilder.toString()).a();
-            stringBuilder = new StringBuilder();
-            stringBuilder.append("D04_");
-            stringBuilder.append(str);
-            new PreferenceStore(context, stringBuilder.toString()).a();
+    public static synchronized void deleteProject(Context context, String id, boolean androidStudio)
+            throws IOException {
+        if (id == null || id.trim().isEmpty() || id.equals(".") || id.equals("..")
+                || id.indexOf('/') >= 0 || id.indexOf('\\') >= 0) {
+            throw new IOException("Invalid project ID");
         }
-    }
 
-    public static void deleteAndroidStudioProject(String str) {
-        String projectPath = WorkspacePathManager.getAndroidStudioProjectPath(str);
-        // Run the legacy helper first, then guarantee removal with a recursive
-        // delete so the project folder under the project list and auxiliary files are cleared.
-        FileCryptoUtils fileCryptoUtils = new FileCryptoUtils();
-        fileCryptoUtils.b(projectPath);
-        deleteRecursively(new File(projectPath));
-        deleteRecursively(new File(WorkspacePathManager.b(str)));
-        deleteRecursively(new File(WorkspacePathManager.e() + File.separator + str));
-        deleteRecursively(new File(WorkspacePathManager.g() + File.separator + str));
-        deleteRecursively(new File(WorkspacePathManager.t() + File.separator + str));
-        deleteRecursively(new File(WorkspacePathManager.d() + File.separator + str));
-    }
-
-    private static void deleteRecursively(File file) {
-        if (file == null || !file.exists()) {
-            return;
+        ArrayList<Path> paths = new ArrayList<>();
+        if (!androidStudio) {
+            paths.add(Paths.get(WorkspacePathManager.d(id)));
+            paths.add(Paths.get(WorkspacePathManager.a(id)));
         }
-        File[] children = file.listFiles();
-        if (children != null) {
-            for (File child : children) {
-                deleteRecursively(child);
+        paths.add(Paths.get(WorkspacePathManager.b(id)));
+        paths.add(Paths.get(WorkspacePathManager.g(), id));
+        paths.add(Paths.get(WorkspacePathManager.t(), id));
+        paths.add(Paths.get(WorkspacePathManager.d(), id));
+        paths.add(Paths.get(WorkspacePathManager.e(), id));
+        // The registry entry stays visible until all auxiliary data has been staged.
+        Path projectDirectory = Paths.get(WorkspacePathManager.c(id));
+        paths.add(projectDirectory);
+        Path staged = ProjectDirectoryDeletion.stage(projectDirectory.getParent().getParent(), paths);
+
+        try {
+            ProjectDirectoryDeletion.purge(staged);
+        } catch (IOException | RuntimeException cleanupFailure) {
+            // The staged files no longer belong to any active project ID.
+            Log.w("ProjectDeletion", "Failed to clean up staged project files", cleanupFailure);
+        }
+
+        if (!androidStudio) {
+            for (String prefix : new String[]{"D01_", "D02_", "D03_", "D04_"}) {
+                try {
+                    new PreferenceStore(context, prefix + id).a();
+                } catch (RuntimeException cleanupFailure) {
+                    Log.w("ProjectDeletion", "Failed to clear deleted-project preferences", cleanupFailure);
+                }
             }
-        }
-        if (!file.delete()) {
-            Log.e("ERROR", "Failed to delete " + file.getAbsolutePath());
         }
     }
 
@@ -152,6 +118,15 @@ public class RecentProjectsRegistry {
         byte[] bytes = new FileCryptoUtils().d(MapJsonCodec.a(data));
         Game3DNewProject.initialize(new File(WorkspacePathManager.b(id)).toPath(), sceneName,
                 new File(WorkspacePathManager.c(id), "project").toPath(), bytes);
+    }
+
+    public static void registerNewProject(String id, HashMap<String, Object> data) throws IOException {
+        writeNewProjectRegistration(new File(WorkspacePathManager.c(id)).toPath(), data);
+    }
+
+    public static void writeNewProjectRegistration(Path directory, HashMap<String, Object> data) throws IOException {
+        NewProjectRegistration.publish(directory.resolve("project"),
+                new FileCryptoUtils().d(MapJsonCodec.a(data)));
     }
 
     public static void saveAndroidStudioProject(String str, HashMap<String, Object> hashMap) {
